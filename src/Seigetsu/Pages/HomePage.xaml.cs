@@ -35,7 +35,7 @@ public partial class HomePage : UserControl, IRefreshable
         UpdateClock();
         _clock.Start();
         App.Weather.Changed += UpdateWeather;
-        Refresh();
+        RefreshDashboard();
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
@@ -134,6 +134,12 @@ public partial class HomePage : UserControl, IRefreshable
     }
 
     public void Refresh()
+    {
+        RefreshDashboard();
+        HomeBoard.Refresh();
+    }
+
+    private void RefreshDashboard()
     {
         var db = App.Database;
 
