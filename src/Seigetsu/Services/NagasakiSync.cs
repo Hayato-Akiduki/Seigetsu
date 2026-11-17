@@ -289,7 +289,7 @@ public sealed class NagasakiSync
         var classes = 0;
         using var nuWeb = new NuWebClient(jar, UserAgent);
         var nuWebOk = await nuWeb.IsSignedInAsync();
-        if (!nuWebOk)
+        if (nuWebOk == false)
         {
             // 長大ID の入口から入り直す。長大ID のログインが残っていれば、パスワードなしで NU-Web に着く
             var page = await PageAsync();
@@ -298,7 +298,9 @@ public sealed class NagasakiSync
             await NagasakiSession.MergeFromBrowserAsync(page.Core, jar);
             nuWebOk = await nuWeb.IsSignedInAsync();
         }
-        if (nuWebOk)
+        if (nuWebOk is null)
+            error = "NU-Web と通信できず、ログイン状態を確認できませんでした";
+        if (nuWebOk == true)
         {
             try
             {
@@ -333,7 +335,7 @@ public sealed class NagasakiSync
         var newNotices = new List<string>();
 
         // ---- NU-Web の休講補講参照（今日から 4 週間。読めなくても、ほかの結果はそのまま） ----
-        if (nuWebOk)
+        if (nuWebOk == true)
         {
             try
             {
@@ -355,7 +357,7 @@ public sealed class NagasakiSync
 
         // ---- NU-Web の掲示（読めなくても、時間割や LACS の結果はそのまま） ----
         var newNoticeCount = 0;
-        if (nuWebOk)
+        if (nuWebOk == true)
         {
             try
             {
@@ -475,7 +477,7 @@ public sealed class NagasakiSync
         _page?.Clear();
         if (changeAlerts.Count > 0)
             NagasakiLog.Write($"授業の変更：新しく {changeAlerts.Count} 件");
-        return new NagasakiReport(!nuWebOk, !lacsOk, classes, assignments, added, error, lacsNote,
+        return new NagasakiReport(nuWebOk == false, !lacsOk, classes, assignments, added, error, lacsNote,
             newAnnouncements + newNoticeCount, changeAlerts, newTasks, newNotices);
     }
 
@@ -552,7 +554,7 @@ public sealed class NagasakiSync
         var jar = new CookieContainer();
         await NagasakiSession.MergeFromBrowserAsync(core, jar);
         using var client = new NuWebClient(jar, UserAgent);
-        return await client.IsSignedInAsync();
+        return await client.IsSignedInAsync() == true;
     }
 
     /// <summary>

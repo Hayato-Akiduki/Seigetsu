@@ -35,7 +35,7 @@ public sealed partial class NuWebClient : IDisposable
     public void Dispose() => _http.Dispose();
 
     /// <summary>ログインできているか（ホームに「ログアウト」がある）。ついでに NU-Web のログインの残り時間も延びる。</summary>
-    public async Task<bool> IsSignedInAsync()
+    public async Task<bool?> IsSignedInAsync()
     {
         try
         {
@@ -44,10 +44,10 @@ public sealed partial class NuWebClient : IDisposable
             NagasakiLog.Write($"NU-Web: ホーム → {(ok ? "ログイン済み" : "ログインが必要")}（{NagasakiLog.Where(at)}）");
             return ok;
         }
-        catch (Exception error) when (error is HttpRequestException or TaskCanceledException)
+        catch (Exception error) when (error is NuWebException or HttpRequestException or TaskCanceledException)
         {
             NagasakiLog.Write($"NU-Web: ホームを読めませんでした（{error.Message}）");
-            return false;
+            return null;
         }
     }
 
