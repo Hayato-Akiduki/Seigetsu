@@ -24,6 +24,7 @@
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <ui:Button Style="{StaticResource IconButton}" Margin="0,0,8,0" Click="OnBackClick"
                            ToolTip="戻る" AutomationProperties.Name="戻る" VerticalAlignment="Center">
@@ -31,6 +32,8 @@
                 </ui:Button>
                 <TextBlock x:Name="StatusText" Grid.Column="1" FontSize="13" TextWrapping="Wrap" VerticalAlignment="Center"
                            Foreground="{DynamicResource TextBrush}" />
+                <ui:Button x:Name="RetryButton" Grid.Column="2" Margin="8,0,0,0" Visibility="Collapsed"
+                           Content="もう一度開く" Click="OnRetryClick" />
             </Grid>
         </Border>
 

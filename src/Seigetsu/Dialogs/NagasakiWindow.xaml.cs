@@ -67,11 +67,32 @@ public partial class NagasakiWindow : FluentWindow
             core.GoBack();
     }
 
+    private void OnRetryClick(object sender, RoutedEventArgs e)
+    {
+        if (_step is not (Step.Lacs or Step.NuWeb))
+            return;
+        RetryButton.Visibility = Visibility.Collapsed;
+        _lacsLinkFollowed = false;
+        StatusText.Text = "大学のログインページを開いています…";
+        Browser.CoreWebView2.Navigate(_step == Step.Lacs ? NagasakiUniversity.LacsHome : NagasakiUniversity.NuWebSignIn);
+    }
+
     // LACS の最初のページに着いたら、「長大ID でログイン」のリンクを、押す代わりにたどる
     private async void OnNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
     {
         var core = Browser.CoreWebView2;
-        if (_step != Step.Lacs || _lacsLinkFollowed || !e.IsSuccess
+        if (_step is not (Step.Lacs or Step.NuWeb) || e.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled)
+            return;
+        if (!e.IsSuccess)
+        {
+            StatusText.Text = "ページを開けませんでした。通信環境を確認して「もう一度開く」を押してください。";
+            RetryButton.Visibility = Visibility.Visible;
+            return;
+        }
+        RetryButton.Visibility = Visibility.Collapsed;
+        StatusText.Text = _step == Step.Lacs ? "LACS の認証を確認しています。長大ID の画面が出たらログインしてください。"
+                                             : "NU-Web の認証を確認しています。ログイン画面が出たら操作してください。";
+        if (_step != Step.Lacs || _lacsLinkFollowed
             || !Uri.TryCreate(core.Source, UriKind.Absolute, out var uri) || uri.Host != NagasakiUniversity.LacsHost)
             return;
         if (await NagasakiSync.LacsSignInLinkAsync(core) is { } link)
@@ -112,6 +133,7 @@ public partial class NagasakiWindow : FluentWindow
     private async Task SyncAsync(CoreWebView2 core)
     {
         _step = Step.Syncing;
+        RetryButton.Visibility = Visibility.Collapsed;
         _check.Stop();
         StatusText.Text = "ログインできました。時間割と LACS の課題を取り込んでいます…（初めてのときは教室も読むので 1〜2 分かかります）";
         await App.Nagasaki.AdoptBrowserLoginAsync(core);
