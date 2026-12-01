@@ -855,10 +855,10 @@ public sealed class SeigetsuDatabase
         if (existing is not null)
         {
             var id = Convert.ToInt64(existing);
-            Execute("UPDATE tasks SET title = $title, due_date = $due WHERE id = $id",
-                ("$title", title), ("$due", dueDate), ("$id", id));
-            if (submitted)
-                SetTaskCompleted(id, true);
+            Execute("""
+                UPDATE tasks SET title = $title, due_date = $due, completed = $submitted
+                WHERE id = $id AND completed = 0
+                """, ("$title", title), ("$due", dueDate), ("$submitted", submitted ? 1 : 0), ("$id", id));
             return false;
         }
         var taskId = AddTask(title, "中", dueDate, "LACS");
