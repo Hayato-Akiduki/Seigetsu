@@ -3,7 +3,7 @@ using Microsoft.Data.Sqlite;
 namespace Seigetsu.Data;
 
 public sealed record TaskItem(
-    long Id, string Title, bool Completed, string Priority, string DueDate, string Category, bool Favorite);
+    long Id, string Title, bool Completed, string Priority, string DueDate, string Category, bool Favorite, bool LacsSubmitted = false);
 
 /// <summary>付箋 1 枚。Color は選んだ色の番号（選んでいなければ null で、id から色を決める）。</summary>
 public sealed record StickyNote(long Id, string Title, string Body, string CreatedAt, int? Color = null);
@@ -266,6 +266,7 @@ public sealed class SeigetsuDatabase
                 item_id TEXT PRIMARY KEY,
                 task_id INTEGER NOT NULL)
             """);
+        Run("CREATE TABLE IF NOT EXISTS nu_lacs_submitted (item_id TEXT PRIMARY KEY)");
         // お知らせ（LACS の連絡事項と NU-Web の掲示。自動更新のたびに読んで残す）。seen は霽月で読んだかどうか。
         // 表の名前は、はじめ LACS だけを入れていたときのまま。source（出どころ）と url は後から足した列
         Run("""
@@ -436,8 +437,10 @@ public sealed class SeigetsuDatabase
         using var connection = Open();
         using var command = connection.CreateCommand();
         command.CommandText = $"""
-            SELECT {TaskColumns} FROM tasks
-            WHERE id IN (SELECT task_id FROM nu_lacs_tasks WHERE substr(item_id, 1, length($prefix)) = $prefix)
+            SELECT {TaskColumns}, submitted.item_id IS NOT NULL
+            FROM tasks JOIN nu_lacs_tasks AS mapping ON tasks.id = mapping.task_id
+            LEFT JOIN nu_lacs_submitted AS submitted ON submitted.item_id = mapping.item_id
+            WHERE substr(mapping.item_id, 1, length($prefix)) = $prefix
             ORDER BY completed, CASE WHEN due_date = '' THEN 1 ELSE 0 END, due_date, id
             """;
         command.Parameters.AddWithValue("$prefix", courseId + "/");
@@ -558,7 +561,8 @@ public sealed class SeigetsuDatabase
                 Priority: reader.GetString(3),
                 DueDate: reader.GetString(4),
                 Category: reader.GetString(5),
-                Favorite: reader.GetInt64(6) != 0));
+                Favorite: reader.GetInt64(6) != 0,
+                LacsSubmitted: reader.FieldCount > 7 && reader.GetBoolean(7)));
         }
         return tasks;
     }
@@ -849,8 +853,12 @@ public sealed class SeigetsuDatabase
     /// LACS で提出済み（submitted）なら完了にする。未提出に戻っても、自分で付けた完了の印は外さない。
     /// 取り込んだあとに自分でタスクを消していたら、もう一度は足さない。
     /// </summary>
-    public bool UpsertLacsTask(string itemId, string title, string dueDate, bool submitted)
+    public bool UpsertLacsTask(string itemId, string title, string dueDate, bool? submitted)
     {
+        if (submitted == true)
+            Execute("INSERT OR IGNORE INTO nu_lacs_submitted (item_id) VALUES ($item)", ("$item", itemId));
+        else if (submitted == false)
+            Execute("DELETE FROM nu_lacs_submitted WHERE item_id = $item", ("$item", itemId));
         var existing = Scalar("SELECT task_id FROM nu_lacs_tasks WHERE item_id = $item", ("$item", itemId));
         if (existing is not null)
         {
@@ -858,11 +866,11 @@ public sealed class SeigetsuDatabase
             Execute("""
                 UPDATE tasks SET title = $title, due_date = $due, completed = $submitted
                 WHERE id = $id AND completed = 0
-                """, ("$title", title), ("$due", dueDate), ("$submitted", submitted ? 1 : 0), ("$id", id));
+                """, ("$title", title), ("$due", dueDate), ("$submitted", submitted == true ? 1 : 0), ("$id", id));
             return false;
         }
         var taskId = AddTask(title, "中", dueDate, "LACS");
-        if (submitted)
+        if (submitted == true)
             SetTaskCompleted(taskId, true);
         Execute("INSERT INTO nu_lacs_tasks (item_id, task_id) VALUES ($item, $task)", ("$item", itemId), ("$task", taskId));
         return true;

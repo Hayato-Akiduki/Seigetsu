@@ -204,10 +204,10 @@
                     </ListBox.ItemContainerStyle>
                     <ListBox.ItemTemplate>
                         <DataTemplate>
-                            <StackPanel Margin="0,2">
-                                <TextBlock Text="{Binding Name}" FontSize="13" TextWrapping="Wrap"
+                            <StackPanel Margin="4,6" ToolTip="{Binding Sub}">
+                                <TextBlock Text="{Binding Name}" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"
                                            Foreground="{DynamicResource TextBrush}" />
-                                <TextBlock Text="{Binding Sub}" FontSize="10" TextTrimming="CharacterEllipsis"
+                                <TextBlock Text="{Binding Sub}" Margin="0,3,0,0" FontSize="12" TextWrapping="Wrap"
                                            Foreground="{DynamicResource MutedBrush}" />
                             </StackPanel>
                         </DataTemplate>

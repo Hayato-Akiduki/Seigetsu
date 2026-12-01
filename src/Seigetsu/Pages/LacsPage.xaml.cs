@@ -418,7 +418,7 @@ public partial class LacsPage : UserControl, IDisposable
             t,
             // 取り込んだ題名は「課題名（授業名・23:59 締切）」なので、授業名の部分は省く
             ShortTitle(t.Title, row.Course.Name),
-            t.Completed ? "提出済み・完了" : TaskFormat.DueLabel(t.DueDate) + DueTime(t.Title),
+            t.LacsSubmitted ? "LACSで提出済み" : t.Completed ? "霽月で完了" : TaskFormat.DueLabel(t.DueDate) + DueTime(t.Title),
             TaskFormat.DueBrush(t.DueDate, t.Completed),
             t.Completed ? muted : ThemeService.Brush("TextBrush"),
             t.Completed ? TextDecorations.Strikethrough : null,

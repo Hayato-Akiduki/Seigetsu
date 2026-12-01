@@ -117,8 +117,7 @@ public partial class CalendarPage : UserControl, IRefreshable
     private void OnCompletedClick(object sender, RoutedEventArgs e)
     {
         var task = TaskOf(sender);
-        App.Database.SetTaskCompleted(task.Id, !task.Completed);
-        Main.DataChanged();
+        Main.ChangeTaskCompletion(task, !task.Completed);
     }
 
     private void OnEditClick(object sender, RoutedEventArgs e) => Main.OpenTaskDialog(TaskOf(sender));

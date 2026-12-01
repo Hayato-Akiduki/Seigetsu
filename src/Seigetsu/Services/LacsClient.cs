@@ -642,10 +642,12 @@ public sealed partial class LacsClient : IDisposable
 
         // 提出したかどうか。読めなくても課題は取り込む
         var status = new Dictionary<string, string>();
+        bool gradesAvailable = false;
         try
         {
             foreach (var grade in await GetAllAsync($"{Api}/v2/courses/{courseId}/gradebook/users/{userId}"))
                 status[Str(grade, "columnId")] = Str(grade, "status");
+            gradesAvailable = true;
         }
         catch (LacsApiException)
         {
@@ -654,7 +656,7 @@ public sealed partial class LacsClient : IDisposable
         return due.Where(d => d.Id != "" && d.Name != "").Select(d => new LacsAssignment(
             $"{courseId}/{d.Id}", d.Name, courseName.Trim(), d.Due.ToLocalTime().DateTime,
             // NeedsGrading（採点待ち）と Graded（採点済み）は、何か提出してあるということ
-            status.GetValueOrDefault(d.Id, "") is "NeedsGrading" or "Graded")).ToList();
+            gradesAvailable ? status.GetValueOrDefault(d.Id, "") is "NeedsGrading" or "Graded" : null)).ToList();
     }
 
     /// <summary>

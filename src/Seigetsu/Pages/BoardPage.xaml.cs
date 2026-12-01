@@ -258,8 +258,7 @@ public partial class BoardPage : UserControl, IRefreshable
         AutomationProperties.SetName(check, $"タスク「{task.Title}」を完了にする");
         check.Click += (_, _) =>
         {
-            App.Database.SetTaskCompleted(task.Id, check.IsChecked == true);
-            Main.DataChanged();
+            Main.ChangeTaskCompletion(task, check.IsChecked == true);
         };
         grid.Children.Add(check);
 

@@ -1,4 +1,4 @@
-﻿using System.ComponentModel;
+using System.ComponentModel;
 using System.Media;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -769,6 +769,30 @@ public partial class MainWindow : FluentWindow
         {
             Notify($"CSVを書き出せませんでした。\n{error.Message}", ControlAppearance.Danger, 6);
         }
+    }
+
+    public void ChangeTaskCompletion(TaskItem task, bool completed)
+    {
+        App.Database.SetTaskCompleted(task.Id, completed);
+        DataChanged();
+        if (!completed)
+            return;
+
+        var undo = new Wpf.Ui.Controls.Button { Content = "元に戻す" };
+        var notice = new Snackbar(SnackbarHost)
+        {
+            Title = $"「{task.Title}」を完了にしました。",
+            Content = undo,
+            Timeout = TimeSpan.FromSeconds(8),
+        };
+        undo.Click += (_, _) =>
+        {
+            App.Database.SetTaskCompleted(task.Id, false);
+            undo.IsEnabled = false;
+            notice.Title = $"「{task.Title}」を未完了に戻しました。";
+            DataChanged();
+        };
+        notice.Show();
     }
 
     public void Notify(string message, ControlAppearance appearance = ControlAppearance.Success, int seconds = 3)

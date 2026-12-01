@@ -106,7 +106,9 @@ public partial class UniversityPage : UserControl, IRefreshable
     {
         SyncButton.IsEnabled = !App.Nagasaki.IsRunning;
         SyncButton.Content = App.Nagasaki.IsRunning ? "更新しています…" : "今すぐ更新";
-        StatusText.Text = "前回の更新：" + NagasakiSync.LastStatus;
+        var syncedAt = App.Database.GetSetting(SettingKeys.NagasakiSyncedAt);
+        var lastSuccess = DateTime.TryParse(syncedAt, out var time) ? time.ToString("yyyy/MM/dd HH:mm") : "記録なし";
+        StatusText.Text = $"最終同期（成功）：{lastSuccess}\n前回の更新：{NagasakiSync.LastStatus}";
         RefreshChanges();
         RefreshClasses();
         RefreshAssignments();

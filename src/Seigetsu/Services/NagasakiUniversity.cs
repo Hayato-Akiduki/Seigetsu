@@ -7,7 +7,7 @@ using Seigetsu.Data;
 namespace Seigetsu.Services;
 
 /// <summary>LACS の課題 1 件（締切は自分の PC の時刻にしたもの）。Submitted は提出済みかどうか。</summary>
-public sealed record LacsAssignment(string Id, string Title, string Course, DateTime Due, bool Submitted);
+public sealed record LacsAssignment(string Id, string Title, string Course, DateTime Due, bool? Submitted);
 
 /// <summary>
 /// 長崎大学モード。LACS（Blackboard Learn）と NU-Web（CampusSquare）から情報を読み取る。
@@ -65,7 +65,7 @@ public static partial class NagasakiUniversity
             if (db.UpsertLacsTask(a.Id, TaskTitle(a), a.Due.ToString("yyyy-MM-dd"), a.Submitted))
             {
                 added++;
-                if (!a.Submitted)
+                if (a.Submitted != true)
                     newOpen?.Add($"{a.Title}（{(a.Course == "" ? "" : a.Course + "・")}{a.Due:M/d H:mm} 締切）");
             }
             else

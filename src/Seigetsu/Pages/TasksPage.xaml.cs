@@ -98,10 +98,7 @@ public partial class TasksPage : UserControl, IRefreshable
     private void OnCompletedClick(object sender, RoutedEventArgs e)
     {
         var task = TaskOf(sender);
-        App.Database.SetTaskCompleted(task.Id, !task.Completed);
-        if (!task.Completed)
-            Main.Notify($"「{task.Title}」を完了にしました。");
-        Main.DataChanged();
+        Main.ChangeTaskCompletion(task, !task.Completed);
     }
 
     private void OnFavoriteClick(object sender, RoutedEventArgs e)
