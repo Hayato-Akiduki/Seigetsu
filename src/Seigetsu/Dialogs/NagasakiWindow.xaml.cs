@@ -23,6 +23,7 @@ public partial class NagasakiWindow : FluentWindow
     private readonly DispatcherTimer _check = new() { Interval = CheckInterval };
     private Step _step = Step.Lacs;
     private bool _checking;
+    private bool _closed;
     // LACS の「長大ID でログイン」のリンクを、もうたどったか（ログイン画面に戻されたときに何度もたどらないため）
     private bool _lacsLinkFollowed;
 
@@ -31,7 +32,11 @@ public partial class NagasakiWindow : FluentWindow
         InitializeComponent();
         StatusText.Text = "長大ID でログインしてください。ログインが済むと、時間割と LACS の課題を自動で取り込みます。";
         _check.Tick += async (_, _) => await CheckAsync();
-        Closed += (_, _) => _check.Stop();
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            _check.Stop();
+        };
     }
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
@@ -39,7 +44,10 @@ public partial class NagasakiWindow : FluentWindow
         try
         {
             // 見えないブラウザ（自動更新）と同じ作り方にする
-            await Browser.EnsureCoreWebView2Async(await App.Nagasaki.EnvironmentAsync());
+            var environment = await App.Nagasaki.EnvironmentAsync();
+            if (_closed)
+                return;
+            await Browser.EnsureCoreWebView2Async(environment);
         }
         catch (Exception error) when (error is WebView2RuntimeNotFoundException or System.Runtime.InteropServices.COMException
                                           or InvalidOperationException or ArgumentException)
@@ -48,13 +56,16 @@ public partial class NagasakiWindow : FluentWindow
                               + "Microsoft のサイトから「WebView2 ランタイム」を入れてから、もう一度お試しください。";
             return;
         }
+        if (_closed)
+            return;
         var core = Browser.CoreWebView2;
         core.NavigationCompleted += OnNavigationCompleted;
         // 新しい窓で開くリンクも、この窓の中で開く
         core.NewWindowRequested += (_, args) =>
         {
             args.Handled = true;
-            core.Navigate(args.Uri);
+            if (!_closed)
+                core.Navigate(args.Uri);
         };
         NagasakiLog.Write("ログインの窓：LACS の最初のページを開きます");
         core.Navigate(NagasakiUniversity.LacsHome);
@@ -80,6 +91,8 @@ public partial class NagasakiWindow : FluentWindow
     // LACS の最初のページに着いたら、「長大ID でログイン」のリンクを、押す代わりにたどる
     private async void OnNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
     {
+        if (_closed)
+            return;
         var core = Browser.CoreWebView2;
         if (_step is not (Step.Lacs or Step.NuWeb) || e.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled)
             return;
@@ -95,7 +108,7 @@ public partial class NagasakiWindow : FluentWindow
         if (_step != Step.Lacs || _lacsLinkFollowed
             || !Uri.TryCreate(core.Source, UriKind.Absolute, out var uri) || uri.Host != NagasakiUniversity.LacsHost)
             return;
-        if (await NagasakiSync.LacsSignInLinkAsync(core) is { } link)
+        if (await NagasakiSync.LacsSignInLinkAsync(core) is { } link && !_closed && _step == Step.Lacs)
         {
             _lacsLinkFollowed = true;
             NagasakiLog.Write($"ログインの窓：長大ID でログインのリンクをたどります（{NagasakiLog.Where(uri)}）");
@@ -106,19 +119,19 @@ public partial class NagasakiWindow : FluentWindow
     /// <summary>2 秒ごとに、いまの段階のログインができたか確かめる。</summary>
     private async Task CheckAsync()
     {
-        if (_checking || Browser.CoreWebView2 is not { } core)
+        if (_closed || _checking || Browser.CoreWebView2 is not { } core)
             return;
         _checking = true;
         try
         {
-            if (_step == Step.Lacs && await NagasakiSync.LacsSignedInAsync(core))
+            if (_step == Step.Lacs && await NagasakiSync.LacsSignedInAsync(core) && !_closed)
             {
                 NagasakiLog.Write("ログインの窓：LACS にログインできました。NU-Web に進みます");
                 _step = Step.NuWeb;
                 StatusText.Text = "LACS にログインできました。続けて NU-Web に入っています…";
                 core.Navigate(NagasakiUniversity.NuWebSignIn);
             }
-            else if (_step == Step.NuWeb && await NagasakiSync.NuWebSignedInAsync(core))
+            else if (_step == Step.NuWeb && await NagasakiSync.NuWebSignedInAsync(core) && !_closed)
             {
                 NagasakiLog.Write("ログインの窓：NU-Web にもログインできました");
                 await SyncAsync(core);
@@ -137,17 +150,20 @@ public partial class NagasakiWindow : FluentWindow
         _check.Stop();
         StatusText.Text = "ログインできました。時間割と LACS の課題を取り込んでいます…（初めてのときは教室も読むので 1〜2 分かかります）";
         await App.Nagasaki.AdoptBrowserLoginAsync(core);
+        if (_closed)
+            return;
         var report = await App.Nagasaki.SyncAsync(userAsked: true);
-        if (!IsLoaded)
+        if (_closed)
             return;
 
         _step = Step.Done;
-        var ok = report.Error is null && !report.NeedsLogin;
+        var ok = report.Error is null && report.PartialUpdate is null && !report.NeedsLogin;
         StatusText.Text = NagasakiSync.Describe(report) + (ok ? "。この窓は自動で閉じます。" : "");
         if (ok)
         {
             await Task.Delay(TimeSpan.FromSeconds(2));
-            Close();
+            if (!_closed)
+                Close();
         }
     }
 }

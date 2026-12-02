@@ -34,7 +34,7 @@ public static class Toasts
     ];
 
     private static Action<string>? _handler;
-    private static string? _pending; // 霽月の画面ができる前に押された通知（通知から起動したとき）
+    private static readonly Queue<string> Pending = new(); // 霽月の画面ができる前に押された通知（通知から起動したとき）
 
     /// <summary>通知が押されたのを受け取れるようにする。アプリの起動の最初に一度だけ呼ぶ。</summary>
     public static void Initialize(Dispatcher dispatcher)
@@ -49,7 +49,7 @@ public static class Toasts
                 dispatcher.BeginInvoke(() =>
                 {
                     if (_handler is null)
-                        _pending = action;
+                        Pending.Enqueue(action);
                     else
                         _handler(action);
                 });
@@ -65,11 +65,8 @@ public static class Toasts
     public static void SetHandler(Action<string> handler)
     {
         _handler = handler;
-        if (_pending is { } action)
-        {
-            _pending = null;
+        while (Pending.TryDequeue(out var action))
             handler(action);
-        }
     }
 
     /// <summary>アンインストールのとき、Windows に登録した通知の情報を消す。</summary>

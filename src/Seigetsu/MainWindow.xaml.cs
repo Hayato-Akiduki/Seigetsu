@@ -716,6 +716,8 @@ public partial class MainWindow : FluentWindow
         }
         if (report.Error is { } error && userAsked)
             Notify($"大学の情報を更新できませんでした。\n{error}", ControlAppearance.Danger, 6);
+        else if (userAsked && report.PartialUpdate is { } warning)
+            Notify(warning, ControlAppearance.Caution, 8);
         else if (report.Added > 0)
             Notify($"LACS の課題を {report.Added} 件タスクに追加しました。");
         else if (userAsked && !report.NeedsLogin)

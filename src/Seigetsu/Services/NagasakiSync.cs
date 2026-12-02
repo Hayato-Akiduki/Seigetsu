@@ -15,7 +15,7 @@ namespace Seigetsu.Services;
 public sealed record NagasakiReport(
     bool NuWebNeedsLogin, bool LacsNeedsLogin, int Classes, int Assignments, int Added, string? Error,
     string? LacsNote = null, int NewAnnouncements = 0, IReadOnlyList<string>? ChangeAlerts = null,
-    IReadOnlyList<string>? NewTasks = null, IReadOnlyList<string>? NewNotices = null)
+    IReadOnlyList<string>? NewTasks = null, IReadOnlyList<string>? NewNotices = null, string? PartialUpdate = null)
 {
     // NewTasks は新しく取り込んだ（まだ出していない）課題、NewNotices は新しい連絡事項や掲示（授業の変更として
     // ChangeAlerts に入れたものは除く）。どちらも通知に並べる 1 行の文
@@ -238,7 +238,7 @@ public sealed class NagasakiSync
         try
         {
             App.Database.SetSetting(SettingKeys.NagasakiStatus, status);
-            if (!report.NeedsLogin && report.Error is null)
+            if (!report.NeedsLogin && report.Error is null && report.PartialUpdate is null)
                 App.Database.SetSetting(SettingKeys.NagasakiSyncedAt, DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss"));
         }
         catch (Microsoft.Data.Sqlite.SqliteException error)
@@ -259,7 +259,7 @@ public sealed class NagasakiSync
     {
         var at = DateTime.Now.ToString("M月d日 H:mm");
         if (report.Error is { } error)
-            return $"{at}　更新できませんでした（{error}）";
+            return $"{at}　更新できませんでした（{error}）" + (report.PartialUpdate is { } partial ? $"。{partial}" : "");
         var parts = new List<string>();
         if (!report.NuWebNeedsLogin)
             parts.Add($"時間割 {report.Classes} コマ");
@@ -275,7 +275,7 @@ public sealed class NagasakiSync
             if (report.LacsNeedsLogin && report.LacsNote is { } note)
                 text += $"（LACS：{note}）";
         }
-        return text;
+        return report.PartialUpdate is { } warning ? $"{text}。{warning}" : text;
     }
 
     private async Task<HiddenPage> PageAsync() => _page ??= await HiddenPage.CreateAsync(await EnvironmentAsync());
@@ -394,6 +394,7 @@ public sealed class NagasakiSync
 
         // ---- LACS ----
         int assignments = 0, added = 0;
+        string? partialUpdate = null;
         string? lacsNote = null;
         using var lacs = new LacsClient(jar, UserAgent);
         var lacsOk = await lacs.IsSignedInAsync();
@@ -427,6 +428,8 @@ public sealed class NagasakiSync
                     error ??= "LACS に登録している授業が見つかりませんでした";
                 else if (result.Failed == result.Courses)
                     error ??= $"LACS の授業 {result.Courses} 件の成績表をどれも読めませんでした";
+                else if (result.Failed > 0)
+                    partialUpdate = $"LACS の課題は {result.Courses} 授業中 {result.Courses - result.Failed} 授業を更新し、{result.Failed} 授業を読み込めませんでした";
             }
             catch (LacsLoginException login)
             {
@@ -478,7 +481,7 @@ public sealed class NagasakiSync
         if (changeAlerts.Count > 0)
             NagasakiLog.Write($"授業の変更：新しく {changeAlerts.Count} 件");
         return new NagasakiReport(nuWebOk == false, !lacsOk, classes, assignments, added, error, lacsNote,
-            newAnnouncements + newNoticeCount, changeAlerts, newTasks, newNotices);
+            newAnnouncements + newNoticeCount, changeAlerts, newTasks, newNotices, partialUpdate);
     }
 
     /// <summary>休講・補講・教室変更 1 件を、知らせる文にする。例:「11/6（金）1 限 線形代数学：休講」</summary>
