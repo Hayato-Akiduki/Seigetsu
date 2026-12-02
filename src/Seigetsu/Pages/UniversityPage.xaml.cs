@@ -77,6 +77,39 @@ public partial class UniversityPage : UserControl, IRefreshable
     // ---- 操作 ---------------------------------------------------------
     private void OnSyncClick(object sender, RoutedEventArgs e) => Main.UpdateNagasakiNow();
 
+    private bool _retrying;
+
+    private async void OnRetryCourse(object sender, RoutedEventArgs e)
+    {
+        if (_retrying || App.Nagasaki.IsRunning || ((FrameworkElement)sender).DataContext is not LacsCourse course)
+            return;
+        var main = Main;
+        _retrying = true;
+        FailedCoursesList.IsEnabled = false;
+        try
+        {
+            var ok = await App.Nagasaki.RetryCourseAsync(course);
+            main.Notify(ok ? $"「{course.Name}」の課題を更新しました。" : $"「{course.Name}」の課題を読み込めませんでした。");
+            if (ok)
+                main.DataChanged();
+        }
+        catch (LacsLoginException)
+        {
+            main.Notify("LACS に再ログインしてから再試行してください。");
+        }
+        catch (Exception error) when (error is LacsApiException or System.Net.Http.HttpRequestException
+            or TaskCanceledException or System.Text.Json.JsonException or KeyNotFoundException or InvalidOperationException)
+        {
+            main.Notify($"「{course.Name}」の課題を読み込めませんでした。");
+        }
+        finally
+        {
+            _retrying = false;
+            if (IsLoaded)
+                Refresh();
+        }
+    }
+
     private void OnNuWebClick(object sender, RoutedEventArgs e) => OpenInBrowser(NagasakiUniversity.NuWebUrl);
 
     private void OnLacsClick(object sender, RoutedEventArgs e) => Main.ShowLacs();
@@ -104,6 +137,8 @@ public partial class UniversityPage : UserControl, IRefreshable
     // ---- 表示 ---------------------------------------------------------
     public void Refresh()
     {
+        FailedCoursesList.ItemsSource = App.Nagasaki.FailedCourses;
+        FailedCoursesList.IsEnabled = !_retrying && !App.Nagasaki.IsRunning;
         SyncButton.IsEnabled = !App.Nagasaki.IsRunning;
         SyncButton.Content = App.Nagasaki.IsRunning ? "更新しています…" : "今すぐ更新";
         var syncedAt = App.Database.GetSetting(SettingKeys.NagasakiSyncedAt);

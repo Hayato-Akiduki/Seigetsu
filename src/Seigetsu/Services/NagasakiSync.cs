@@ -65,6 +65,39 @@ public sealed class NagasakiSync
     private HiddenPage? _page;
     private CookieContainer? _jar;
     private Task<NagasakiReport>? _running;
+    private readonly SemaphoreSlim _assignmentSync = new(1, 1);
+
+    public IReadOnlyList<LacsCourse> FailedCourses =>
+        JsonSerializer.Deserialize<List<LacsCourse>>(App.Database.GetSetting(SettingKeys.NagasakiFailedCourses, "[]")) ?? [];
+
+    private static void SaveFailedCourses(IEnumerable<LacsCourse> courses) =>
+        App.Database.SetSetting(SettingKeys.NagasakiFailedCourses, JsonSerializer.Serialize(courses));
+
+    public async Task<bool> RetryCourseAsync(LacsCourse course)
+    {
+        await _assignmentSync.WaitAsync();
+        try
+        {
+            if (!NagasakiUniversity.Enabled)
+                return false;
+            var remaining = FailedCourses.ToList();
+            if (!remaining.Any(c => c.Id == course.Id))
+                return true;
+            using var client = new LacsClient(Jar, UserAgent);
+            var now = DateTimeOffset.Now;
+            var result = await client.ReadAssignmentsAsync(now.AddDays(-7), now.AddDays(120), course);
+            if (result.Failed > 0 || !NagasakiUniversity.Enabled)
+                return false;
+            NagasakiUniversity.ImportAssignments(result.Assignments);
+            SaveFailedCourses(remaining.Where(c => c.Id != course.Id));
+            Changed?.Invoke();
+            return true;
+        }
+        finally
+        {
+            _assignmentSync.Release();
+        }
+    }
 
     /// <summary>自動更新が終わるたびに呼ばれる（userAsked は、ボタンから頼まれたときに true）。</summary>
     public event Action<NagasakiReport, bool>? Synced;
@@ -205,7 +238,15 @@ public sealed class NagasakiSync
         NagasakiLog.Write(userAsked ? "---- 更新を始めます（ボタンから）" : "---- 更新を始めます（自動）");
         try
         {
-            report = await ReadAllAsync();
+            await _assignmentSync.WaitAsync();
+            try
+            {
+                report = await ReadAllAsync();
+            }
+            finally
+            {
+                _assignmentSync.Release();
+            }
         }
         catch (Exception error) when (error is WebView2RuntimeNotFoundException)
         {
@@ -420,6 +461,7 @@ public sealed class NagasakiSync
             {
                 var now = DateTimeOffset.Now;
                 var result = await lacs.ReadAssignmentsAsync(now.AddDays(-7), now.AddDays(120));
+                SaveFailedCourses(result.FailedCourses);
                 assignments = result.Assignments.Count;
                 added = NagasakiUniversity.ImportAssignments(result.Assignments, newTasks).Added;
                 NagasakiLog.Write($"LACS: 授業 {result.Courses} 件、課題 {assignments} 件、読めなかった授業 {result.Failed} 件");

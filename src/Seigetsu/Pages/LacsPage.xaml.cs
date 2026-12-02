@@ -68,7 +68,7 @@ public sealed record AnnouncementRow(AnnouncementItem Item, bool Open)
 /// 配られた PDF は、ダウンロードになるものも含めて、このページの中（Edge の PDF 表示）で開き、好きな場所に保存もできる。
 /// 画面は一度作ったら残すので、ほかの画面に移って戻っても、見ていたページのまま。
 /// </summary>
-public partial class LacsPage : UserControl, IDisposable
+public partial class LacsPage : UserControl, IDisposable, IRefreshable
 {
     // LACS の資料 1 つの画面（例: /ultra/courses/_12345_1/file/_67890_1）
     private static readonly Regex FilePage = new(@"/ultra/courses/(_\d+_\d+)/file/(_\d+_\d+)", RegexOptions.Compiled);
@@ -412,6 +412,14 @@ public partial class LacsPage : UserControl, IDisposable
         InfoSub.Text = row.Sub;
         InfoBody.Visibility = Visibility.Visible;
 
+        Refresh();
+        RefreshAnnouncements();
+    }
+
+    public void Refresh()
+    {
+        if (_shownCourse is not { } row)
+            return;
         var muted = ThemeService.Brush("MutedBrush");
         var tasks = App.Database.LacsTasksOfCourse(row.Course.Id);
         AssignmentList.ItemsSource = tasks.Select(t => new AssignmentRow(
@@ -425,8 +433,6 @@ public partial class LacsPage : UserControl, IDisposable
             t.Completed ? SymbolRegular.CheckmarkCircle24 : SymbolRegular.Circle24,
             t.Completed ? ThemeService.Brush("SuccessBrush") : TaskFormat.DueBrush(t.DueDate, false))).ToList();
         NoAssignmentText.Visibility = tasks.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-
-        RefreshAnnouncements();
     }
 
     private void RefreshAnnouncements()

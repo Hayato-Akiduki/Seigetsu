@@ -10,7 +10,10 @@ using Seigetsu.Services;
 namespace Seigetsu.Pages;
 
 /// <summary>ホームのタスク 1 行分の表示用データ。</summary>
-public sealed record TaskRow(string Title, string Detail, Brush PriorityBrush, Visibility FavoriteVisibility);
+public sealed record TaskRow(string Title, string Detail, Brush PriorityBrush, Visibility FavoriteVisibility, string? LacsItem)
+{
+    public Visibility LinkVisibility => LacsItem is null ? Visibility.Collapsed : Visibility.Visible;
+}
 
 public partial class HomePage : UserControl, IRefreshable
 {
@@ -190,9 +193,16 @@ public partial class HomePage : UserControl, IRefreshable
         }
     }
 
+    private void OnOpenAssignment(object sender, RoutedEventArgs e)
+    {
+        if (((FrameworkElement)sender).DataContext is TaskRow row && row.LacsItem?.Split('/') is [var course, var column])
+            Main.ShowLacsAssignment(course, column);
+    }
+
     private static TaskRow ToRow(TaskItem task) => new(
         task.Title,
         $"{task.Category} ・ 優先度 {task.Priority} ・ {TaskFormat.DueLabel(task.DueDate)}",
         TaskFormat.PriorityBrush(task.Priority),
-        task.Favorite ? Visibility.Visible : Visibility.Collapsed);
+        task.Favorite ? Visibility.Visible : Visibility.Collapsed,
+        NagasakiUniversity.Enabled ? App.Database.LacsItemOfTask(task.Id) : null);
 }

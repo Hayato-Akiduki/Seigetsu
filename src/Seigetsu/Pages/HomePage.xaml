@@ -115,9 +115,13 @@
                                                 <TextBlock Text="{Binding Detail}" FontSize="12" Margin="0,2,0,0"
                                                            Foreground="{DynamicResource MutedBrush}" />
                                             </StackPanel>
-                                            <ui:SymbolIcon Grid.Column="2" Symbol="Star24" Filled="True" FontSize="16"
+                                            <StackPanel Grid.Column="2" Orientation="Horizontal">
+                                                <ui:Button Content="課題を開く" Click="OnOpenAssignment" Margin="4,0"
+                                                           Visibility="{Binding LinkVisibility}" />
+                                                <ui:SymbolIcon Symbol="Star24" Filled="True" FontSize="16"
                                                            Foreground="{DynamicResource WarningBrush}"
                                                            Visibility="{Binding FavoriteVisibility}" />
+                                            </StackPanel>
                                         </Grid>
                                     </Border>
                                 </DataTemplate>

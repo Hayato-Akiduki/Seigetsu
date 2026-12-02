@@ -54,6 +54,7 @@ public static class SettingKeys
     public const string StudyNotified = "study_notified";       // 勉強の通知を最後に出した枠（yyyy-MM-dd HH）
     public const string NagasakiMode = "nagasaki_mode";         // 1 / 0 長崎大学モード（v7 だけの設定）
     public const string NagasakiSyncedAt = "nagasaki_synced_at";  // 大学の情報を最後に読み込めた日時
+    public const string NagasakiFailedCourses = "nagasaki_failed_courses";
     public const string NagasakiStatus = "nagasaki_status";       // 前回の自動更新の結果（設定画面に出す 1 行）
     public const string LacsCurrentOnly = "lacs_current_only";    // 1 / 0 LACS の画面で、今の学期の授業だけ出すか
     public const string LacsInfoPanel = "lacs_info_panel";        // 1 / 0 LACS の画面の右に「課題と連絡」を出すか

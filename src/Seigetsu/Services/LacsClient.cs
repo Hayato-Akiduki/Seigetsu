@@ -112,7 +112,10 @@ public sealed record LacsAnnouncement(
 public sealed record LacsAnnouncementResult(IReadOnlyList<LacsAnnouncement> Announcements, int Courses, int Failed);
 
 /// <summary>LACS を読んだ結果。Courses は今の授業の数、Failed は読めなかった授業の数。</summary>
-public sealed record LacsResult(IReadOnlyList<LacsAssignment> Assignments, int Courses, int Failed);
+public sealed record LacsResult(IReadOnlyList<LacsAssignment> Assignments, int Courses, IReadOnlyList<LacsCourse> FailedCourses)
+{
+    public int Failed => FailedCourses.Count;
+}
 
 /// <summary>
 /// LACS（Blackboard Learn）の公開 REST API を読む。ログインの窓や見えないブラウザで受け取った Cookie を付けて、
@@ -586,15 +589,15 @@ public sealed partial class LacsClient : IDisposable
     }
 
     /// <summary>締切が from 〜 to の課題を読む。ログインが切れていれば LacsLoginException。</summary>
-    public async Task<LacsResult> ReadAssignmentsAsync(DateTimeOffset from, DateTimeOffset to)
+    public async Task<LacsResult> ReadAssignmentsAsync(DateTimeOffset from, DateTimeOffset to, LacsCourse? onlyCourse = null)
     {
         using var me = await GetAsync($"{Api}/v1/users/me");
         var userId = me.RootElement.GetProperty("id").GetString()!;
 
-        var courses = await ReadCourseListAsync(userId);
+        List<LacsCourse> courses = onlyCourse is null ? await ReadCourseListAsync(userId) : [onlyCourse];
 
         var assignments = new List<LacsAssignment>();
-        var failed = 0;
+        var failedCourses = new System.Collections.Concurrent.ConcurrentBag<LacsCourse>();
         using var gate = new SemaphoreSlim(Parallel);
         await Task.WhenAll(courses.Select(async course =>
         {
@@ -610,19 +613,19 @@ public sealed partial class LacsClient : IDisposable
                 // 公開が終わった授業や権限のない授業も 401 / 403 を返す。ログインできていれば、この授業だけ飛ばす
                 if (!await StillSignedInAsync())
                     throw;
-                Interlocked.Increment(ref failed);
+                failedCourses.Add(course);
             }
             catch (Exception error) when (error is HttpRequestException or LacsApiException or JsonException
                                               or TaskCanceledException or KeyNotFoundException or InvalidOperationException)
             {
-                Interlocked.Increment(ref failed); // 1 つの授業が読めなくても、ほかの授業は読む
+                failedCourses.Add(course); // 1 つの授業が読めなくても、ほかの授業は読む
             }
             finally
             {
                 gate.Release();
             }
         }));
-        return new LacsResult(assignments.OrderBy(a => a.Due).ToList(), courses.Count, failed);
+        return new LacsResult(assignments.OrderBy(a => a.Due).ToList(), courses.Count, failedCourses.OrderBy(c => c.Name).ToList());
     }
 
     private async Task<List<LacsAssignment>> ReadCourseAsync(
