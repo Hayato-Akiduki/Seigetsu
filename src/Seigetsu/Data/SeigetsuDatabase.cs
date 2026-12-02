@@ -352,6 +352,15 @@ public sealed class SeigetsuDatabase
         Execute("UPDATE tasks SET title = $title, priority = $priority, due_date = $due, category = $category WHERE id = $id",
             ("$title", title), ("$priority", priority), ("$due", dueDate), ("$category", category), ("$id", id));
 
+    public TaskItem? FindOpenTask(long id)
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = $"SELECT {TaskColumns} FROM tasks WHERE id = $id AND completed = 0";
+        command.Parameters.AddWithValue("$id", id);
+        return ReadTasks(command).SingleOrDefault();
+    }
+
     public void SetTaskCompleted(long id, bool completed) =>
         Execute("UPDATE tasks SET completed = $done WHERE id = $id", ("$done", completed ? 1 : 0), ("$id", id));
 
@@ -480,7 +489,7 @@ public sealed class SeigetsuDatabase
     }
 
     /// <summary>勉強の通知用: 未完了のタスクのうち、期限切れから days 日後までが締切のもの（締切の近い順）。</summary>
-    public IReadOnlyList<TaskItem> UpcomingTasks(int days)
+    public IReadOnlyList<TaskItem> UpcomingTasks(int days, DateTime? day = null)
     {
         using var connection = Open();
         using var command = connection.CreateCommand();
@@ -489,7 +498,7 @@ public sealed class SeigetsuDatabase
             WHERE completed = 0 AND due_date <> '' AND due_date <= $until
             ORDER BY due_date, {PriorityOrder}, id
             """;
-        command.Parameters.AddWithValue("$until", DateTime.Today.AddDays(days).ToString("yyyy-MM-dd"));
+        command.Parameters.AddWithValue("$until", (day ?? DateTime.Today).AddDays(days).ToString("yyyy-MM-dd"));
         return ReadTasks(command);
     }
 

@@ -436,16 +436,12 @@ public partial class MainWindow : FluentWindow
             parts.Add($"期限切れのタスクが {overdue} 件");
         var message = string.Join("、", parts) + "あります。";
         // 締切の近いものから 3 件、名前を並べる
-        var tasks = db.TodayTasks(8).Where(t => t.DueDate != "" && string.CompareOrdinal(t.DueDate, today) <= 0).ToList();
-        var lines = tasks.Take(3).Select(t => t.DueDate == today
-            ? $"{t.Title}（今日まで）"
-            : $"{t.Title}（{DateTime.ParseExact(t.DueDate, "yyyy-MM-dd", null):M/d} まで）").ToList();
-        ShowToast(ToastKind.Due, dueToday > 0 ? $"今日が締切のタスクが {dueToday} 件あります" : $"期限切れのタスクが {overdue} 件あります",
+        var tasks = db.UpcomingTasks(0);
+        ShowTaskReminder(ToastKind.Due, dueToday > 0 ? $"今日が締切のタスクが {dueToday} 件あります" : $"期限切れのタスクが {overdue} 件あります",
             dueToday > 0 && overdue > 0
                 ? $"期限切れのタスクも {overdue} 件あります。{NotifyPhrases.DueBody(overdueOnly: false)}"
                 : NotifyPhrases.DueBody(overdueOnly: dueToday == 0),
-            lines, note: overdue + dueToday > lines.Count ? $"ほか {overdue + dueToday - lines.Count} 件" : null,
-            buttons: [new("タスクを開く", "tasks"), new("1 時間後にもう一度", "snoozeDue")], clickAction: "tasks");
+            tasks, DateTime.Today, snooze: true);
         if (IsVisible)
             Notify(message, ControlAppearance.Info, 8);
         db.SetSetting(SettingKeys.DueNotifiedOn, today);
@@ -459,12 +455,11 @@ public partial class MainWindow : FluentWindow
     /// 朝の通知を見逃しても気づけるように、また前の日のうちに明日の締切が分かるようにするため。
     /// </summary>
     private void RemindDueEvening() =>
-        RemindDueEvening(App.Database, DateTime.Now, (title, body, lines, note) =>
-            ShowToast(ToastKind.Due, title, body, lines, note: note,
-                buttons: [new("タスクを開く", "tasks"), new("集中タイマーを始める", "startFocus")], clickAction: "tasks"));
+        RemindDueEvening(App.Database, DateTime.Now, (title, body, tasks, day) =>
+            ShowTaskReminder(ToastKind.Due, title, body, tasks, day));
 
     internal static void RemindDueEvening(SeigetsuDatabase db, DateTime now,
-        Action<string, string, IReadOnlyList<string>, string?> notify)
+        Action<string, string, IReadOnlyList<TaskItem>, DateTime> notify)
     {
         if (db.GetSetting(SettingKeys.DueNotify, "1") != "1")
             return;
@@ -490,9 +485,10 @@ public partial class MainWindow : FluentWindow
             : NotifyPhrases.DueBody(overdueOnly: true);
         if (overdue > 0 && dueToday.Count + dueTomorrow.Count > 0)
             body += $" 期限切れのタスクも {overdue} 件あります。";
-        var all = dueToday.Select(t => $"{t.Title}（今日まで）")
-            .Concat(dueTomorrow.Select(t => $"{t.Title}（明日まで）")).ToList();
-        notify(title, body, all.Take(3).ToList(), all.Count > 3 ? $"ほか {all.Count - 3} 件" : null);
+        var all = dueToday.Concat(dueTomorrow).ToList();
+        if (overdue > 0)
+            all.AddRange(db.UpcomingTasks(-1, now.Date));
+        notify(title, body, all, now.Date);
         db.SetSetting(SettingKeys.DueEveningOn, today);
     }
 
@@ -548,10 +544,7 @@ public partial class MainWindow : FluentWindow
             var title = overdue > 0
                 ? $"期限切れの課題が {overdue} 件あります"
                 : $"締切が近い課題が {tasks.Count} 件あります";
-            var lines = tasks.Take(3).Select(t => $"{t.Title}（{DueLabel(t.DueDate, now.Date)}）").ToList();
-            ShowToast(ToastKind.Study, title, NotifyPhrases.TasksBody(hour), lines,
-                note: tasks.Count > 3 ? $"ほか {tasks.Count - 3} 件" : null,
-                buttons: [new("集中タイマーを始める", "startFocus"), new("タスクを開く", "tasks")], clickAction: "tasks");
+            ShowTaskReminder(ToastKind.Study, title, NotifyPhrases.TasksBody(hour), tasks, now.Date);
         }
         else
         {
@@ -559,6 +552,25 @@ public partial class MainWindow : FluentWindow
             ShowToast(ToastKind.Study, title, body, note: NotifyPhrases.StudyNote(db.WorkSecondsToday()),
                 buttons: [new("集中タイマーを始める", "startFocus"), new("あとで", "dismiss")], clickAction: "timer");
         }
+    }
+
+    private void ShowTaskReminder(ToastKind kind, string title, string body, IReadOnlyList<TaskItem> tasks,
+        DateTime day, bool snooze = false)
+    {
+        var lines = new List<string>();
+        var buttons = new List<ToastButtonSpec>();
+        foreach (var task in tasks.Take(3))
+        {
+            var number = lines.Count + 1;
+            var prefix = tasks.Count > 1 ? $"{number}. " : "";
+            lines.Add($"{prefix}{task.Title}（{DueLabel(task.DueDate, day)}）");
+            buttons.Add(new(tasks.Count > 1 ? $"{number} を完了" : "タスクを完了", $"completeTask/{task.Id}"));
+        }
+        buttons.Add(new("タスクを開く", "tasks"));
+        if (snooze)
+            buttons.Add(new("1 時間後にもう一度", "snoozeDue"));
+        ShowToast(kind, title, body, lines, note: tasks.Count > 3 ? $"ほか {tasks.Count - 3} 件" : null,
+            buttons: buttons, clickAction: "tasks");
     }
 
     // 「今日まで」「明日まで」「11/7（土）まで」「期限切れ（11/1）」
@@ -910,6 +922,11 @@ public partial class MainWindow : FluentWindow
                     ShowFromTray();
                     ShowPage("timer");
                 }
+                break;
+            case string value when value.StartsWith("completeTask/", StringComparison.Ordinal)
+                                   && long.TryParse(value.AsSpan("completeTask/".Length), out var id):
+                if (App.Database.FindOpenTask(id) is { } task)
+                    ChangeTaskCompletion(task, true);
                 break;
             case "snoozeDue":
                 _dueSnooze?.Stop();
