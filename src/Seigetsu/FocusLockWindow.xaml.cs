@@ -59,8 +59,9 @@ public partial class FocusLockWindow : Window
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         PlaceOnScreen();
-        // その画面で最大化して、タスクバーの上まで覆う
-        WindowState = WindowState.Maximized;
+        // 補助画面は PlaceOnScreen でモニター全体を覆い、非アクティブのまま表示する。
+        if (_main)
+            WindowState = WindowState.Maximized;
         Refresh();
         if (_main)
             Activate();

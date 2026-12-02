@@ -107,6 +107,8 @@ public partial class App : Application
             main.WindowState = WindowState.Minimized;
             main.ShowActivated = false;
             main.Show();
+            // 手前に出さないのは自動起動時だけ。以後は最大化した窓も再表示できるようにする。
+            main.ShowActivated = true;
             // × でタスクトレイに隠す設定なら、タスクトレイだけに置いておく
             if (Database.GetSetting(SettingKeys.CloseAction, SettingKeys.CloseActionDefault) == "tray")
                 main.Hide();
