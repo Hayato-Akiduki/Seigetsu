@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -232,7 +233,8 @@ public sealed partial class LacsClient : IDisposable
         }
 
         var now = DateTimeOffset.Now;
-        bool IsCurrent(TermInfo term)
+        // 期間（LACS に入っている日付）から決める
+        bool CurrentByDates(TermInfo term)
         {
             var kind = TermKind(term.Name);
             if (term.Start is not { } start || start > now)
@@ -244,15 +246,51 @@ public sealed partial class LacsClient : IDisposable
             return !terms.Values.Any(t => TermKind(t.Name) == kind && t.Start is { } s && start < s && s <= now);
         }
 
+        // 名前から決める。LACS の学期の日付は当てにならないことがあり、3Q の授業しか「今の学期」に入らなかった。
+        // そこで、名前に今の年度が入っている「通年」と、今の半期（4〜9 月は前期、10〜3 月は後期）は、日付にかかわらず今の学期とする。
+        // クォーターは日付で決める（4 つのうちどれが今かは、名前だけでは分からないため）
+        var academicYear = now.Month >= 4 ? now.Year : now.Year - 1;
+        var half = now.Month is >= 4 and <= 9 ? "前期" : "後期";
+        bool CurrentByName(TermInfo term)
+        {
+            var name = term.Name.Normalize(NormalizationForm.FormKC);
+            var year = Regex.Match(name, @"20\d{2}");
+            if (!year.Success || int.Parse(year.Value) != academicYear)
+                return false;
+            return TermKind(name) switch
+            {
+                "year" => true,
+                "half" => name.Contains(half),
+                _ => false,
+            };
+        }
+
+        // うまく分けられなかったときの手がかりに、学期ごとの決め方を記録しておく（授業の名前は書かない）
+        foreach (var term in terms.Values)
+        {
+            NagasakiLog.Write($"LACS: 学期「{term.Name}」 {term.Start:yyyy-MM-dd}〜{term.End:yyyy-MM-dd} → "
+                              + $"日付では{(CurrentByDates(term) ? "今" : "今ではない")}、名前では{(CurrentByName(term) ? "今" : "今ではない")}");
+        }
+
         return courses.Select(c => termOf.TryGetValue(c.Id, out var id) && terms.TryGetValue(id, out var term)
-            ? c with { Term = term.Name, Current = IsCurrent(term) }
+            ? c with { Term = term.Name, Current = CurrentByDates(term) || CurrentByName(term) }
             : c).ToList();
     }
 
+    /// <summary>
+    /// 学期の種類（quarter・half・year）。「2026年度後期 3Q」のように前期・後期とクォーターの両方が入った名前はクォーターとする。
+    /// 全角の「３Ｑ」や「第3クォーター」も同じに扱う。
+    /// </summary>
     private static string? TermKind(string name)
     {
-        var m = Regex.Match(name, "([1-4])Q|(前期|後期)|(通年)");
-        return !m.Success ? null : m.Groups[1].Success ? "quarter" : m.Groups[2].Success ? "half" : "year";
+        name = name.Normalize(NormalizationForm.FormKC);
+        if (Regex.IsMatch(name, @"[1-4]\s*Q|[1-4]\s*クォーター", RegexOptions.IgnoreCase))
+            return "quarter";
+        if (name.Contains("通年"))
+            return "year";
+        if (name.Contains("前期") || name.Contains("後期"))
+            return "half";
+        return null;
     }
 
     // ---- 資料（ファイル） -------------------------------------------------
