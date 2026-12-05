@@ -84,6 +84,8 @@ public static class NagasakiSession
         {
             for (var hop = 0; ; hop++)
             {
+                if (request.RequestUri?.Scheme != Uri.UriSchemeHttps)
+                    throw new HttpRequestException("大学サイトへの通信には HTTPS が必要です。");
                 Attach(request);
                 var response = await base.SendAsync(request, token);
                 var uri = request.RequestUri!;
@@ -184,7 +186,7 @@ public static class NagasakiSession
                     break;
             }
         }
-        if (!IsUniversity(cookie.Domain))
+        if (!IsUniversity(cookie.Domain) || !uri.IdnHost.Equals(cookie.Domain.TrimStart('.'), StringComparison.OrdinalIgnoreCase))
             return;
 
         // 同じ名前・場所の古いものは、jar からも、別に取っておく方からも消してから入れる
@@ -298,16 +300,7 @@ public static class NagasakiSession
     }
 
     /// <summary>残しておいたログインを消す（長崎大学モードをオフにしたときなど）。</summary>
-    public static void Forget()
-    {
-        try
-        {
-            File.Delete(FilePath);
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-        }
-    }
+    public static void Forget() => File.Delete(FilePath);
 
     /// <summary>
     /// jar のログイン（Cookie）を、ブラウザ（WebView2）にも入れる。WebView2 はアプリを閉じるとログインを捨てるので、

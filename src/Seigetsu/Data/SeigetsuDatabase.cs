@@ -14,6 +14,8 @@ public sealed record StickyNote(long Id, string Title, string Body, string Creat
 /// </summary>
 public sealed record Memo(long Id, string Title, string Body, string CreatedAt, string UpdatedAt);
 
+public sealed record PendingWorkDay(DateTime Start, TimeSpan Duration, int? PomodoroSeconds);
+
 /// <summary>デスクトップに出している付箋 1 枚の、窓の位置と大きさ。</summary>
 public sealed record DesktopSticky(long StickyId, double X, double Y, double Width, double Height, bool Topmost);
 
@@ -185,6 +187,12 @@ public sealed class SeigetsuDatabase
                 started_at TEXT NOT NULL,
                 duration_seconds INTEGER NOT NULL,
                 mode TEXT NOT NULL)
+            """);
+        Run("""
+            CREATE TABLE IF NOT EXISTS pending_work_days (
+                start_ticks INTEGER PRIMARY KEY,
+                duration_ticks INTEGER NOT NULL,
+                pomodoro_seconds INTEGER)
             """);
         Run("""
             CREATE TABLE IF NOT EXISTS playlist (
@@ -532,6 +540,45 @@ public sealed class SeigetsuDatabase
         }.ToString());
         target.Open();
         source.BackupDatabase(target);
+    }
+
+    /// <summary>稼働中のデータを退避してから、SQLite のバックアップ API でデータ全体を復元する。</summary>
+    public void RestoreBackup(string backupPath, string safetyPath)
+    {
+        using var backup = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = backupPath,
+            Mode = SqliteOpenMode.ReadOnly,
+            Pooling = false,
+        }.ToString());
+        backup.Open();
+        using var check = backup.CreateCommand();
+        check.CommandText = "PRAGMA quick_check";
+        if (!Equals(check.ExecuteScalar(), "ok"))
+            throw new InvalidDataException("選んだバックアップが破損しています。");
+        // 空の SQLite ファイルや、ほかのアプリのデータを誤って復元しない。
+        check.CommandText = """
+            SELECT title, completed FROM tasks LIMIT 0;
+            SELECT key, value FROM settings LIMIT 0;
+            SELECT started_at, duration_seconds, mode FROM work_sessions LIMIT 0;
+            """;
+        check.ExecuteNonQuery();
+
+        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(safetyPath)!);
+        var temp = safetyPath + ".tmp";
+        File.Delete(temp);
+        try
+        {
+            BackupTo(temp);
+            File.Move(temp, safetyPath);
+        }
+        finally
+        {
+            File.Delete(temp);
+        }
+        using var live = Open();
+        backup.BackupDatabase(live);
+        CreateTables();
     }
 
     /// <summary>(未完了の数, 全部の数)</summary>
@@ -891,13 +938,13 @@ public sealed class SeigetsuDatabase
 
     /// <summary>
     /// 読んだお知らせを残す。新しいものは足し、残してあるものは題名と本文などだけ合わせる（読んだ印はそのまま）。
-    /// その出どころを初めて読み込むとき（まだ 1 件も無いとき）は、前からあるものをすべて読んだことにする
+    /// その出どころを初めて読み込むとき（initialized が false で、まだ 1 件も無いとき）は、前からあるものをすべて読んだことにする
     /// （いきなり何十件も新着にしない）。新しく足した数を返す。
     /// </summary>
-    public int SaveAnnouncements(string source, IEnumerable<AnnouncementInput> announcements)
+    public int SaveAnnouncements(string source, IEnumerable<AnnouncementInput> announcements, bool initialized = false)
     {
-        var first = Convert.ToInt64(Scalar("SELECT COUNT(*) FROM nu_lacs_announcements WHERE source = $source",
-            ("$source", source))) == 0;
+        var first = !initialized && Convert.ToInt64(Scalar(
+            "SELECT COUNT(*) FROM nu_lacs_announcements WHERE source = $source", ("$source", source))) == 0;
         var added = 0;
         foreach (var a in announcements)
         {
@@ -1023,8 +1070,42 @@ public sealed class SeigetsuDatabase
     }
 
     // ---- 作業記録 -----------------------------------------------------
+    public List<PendingWorkDay> GetPendingWork()
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT start_ticks, duration_ticks, pomodoro_seconds FROM pending_work_days ORDER BY start_ticks";
+        using var reader = command.ExecuteReader();
+        var days = new List<PendingWorkDay>();
+        while (reader.Read())
+            days.Add(new(new DateTime(reader.GetInt64(0)), TimeSpan.FromTicks(reader.GetInt64(1)),
+                reader.IsDBNull(2) ? null : reader.GetInt32(2)));
+        return days;
+    }
+
+    public void SavePendingWork(IEnumerable<(DateTime Start, TimeSpan Duration)> days, int? pomodoroSeconds)
+    {
+        using var connection = Open();
+        using var transaction = connection.BeginTransaction();
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "DELETE FROM pending_work_days";
+        command.ExecuteNonQuery();
+        command.CommandText = "INSERT INTO pending_work_days VALUES ($start, $duration, $phase)";
+        var start = command.Parameters.Add("$start", SqliteType.Integer);
+        var duration = command.Parameters.Add("$duration", SqliteType.Integer);
+        command.Parameters.AddWithValue("$phase", (object?)pomodoroSeconds ?? DBNull.Value);
+        foreach (var day in days)
+        {
+            start.Value = day.Start.Ticks;
+            duration.Value = day.Duration.Ticks;
+            command.ExecuteNonQuery();
+        }
+        transaction.Commit();
+    }
+
     /// <summary>1 回の計測の日別内訳をまとめて保存する。</summary>
-    public void AddWorkDays(IEnumerable<(DateTime Start, TimeSpan Duration)> days, string mode)
+    public void FinishWork(IEnumerable<(DateTime Start, TimeSpan Duration)> days, string mode)
     {
         using var connection = Open();
         using var transaction = connection.BeginTransaction();
@@ -1045,6 +1126,9 @@ public sealed class SeigetsuDatabase
             seconds.Value = whole;
             command.ExecuteNonQuery();
         }
+        command.Parameters.Clear();
+        command.CommandText = "DELETE FROM pending_work_days";
+        command.ExecuteNonQuery();
         transaction.Commit();
     }
 

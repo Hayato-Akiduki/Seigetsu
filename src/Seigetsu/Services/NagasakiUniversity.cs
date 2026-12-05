@@ -37,6 +37,14 @@ public static partial class NagasakiUniversity
     public const string LacsHost = "lacs.nagasaki-u.ac.jp";
     public const string NuWebHost = "nuweb.nagasaki-u.ac.jp";
 
+    public static bool IsWebUrl(string? value) =>
+        Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" && uri.Host.Length > 0;
+
+    public static bool IsLacsLoginLink(string? value) =>
+        Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps
+        && uri.IsDefaultPort && uri.UserInfo.Length == 0 && uri.IdnHost == LacsHost
+        && uri.AbsolutePath == "/auth-saml/saml/login";
+
     public static bool Enabled => App.Database.GetSetting(SettingKeys.NagasakiMode, "0") == "1";
 
     public static readonly string[] WeekdayNames = ["", "月", "火", "水", "木", "金", "土"];

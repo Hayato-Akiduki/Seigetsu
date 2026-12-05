@@ -95,6 +95,9 @@ public partial class MainWindow : FluentWindow
     {
         if (NavList.SelectedItem is not NavItem item)
             return;
+        // 切り替え先の画面（ホームや掲示板など）がデータベースを読む前に、書きかけのメモなどを保存しておく
+        if (PageHost.Content is ISavable savable)
+            savable.Flush();
         // LACS のページの全画面のまま、ほかの画面に移ったら（Ctrl+数字など）、全画面をやめる
         if (_immersive && item.Key != "lacs")
             SetImmersive(false);
@@ -232,6 +235,7 @@ public partial class MainWindow : FluentWindow
         }
         if (!nagasaki)
         {
+            _nagasaki?.Close();
             _pages.Remove("university");
             if (_pages.Remove("lacs", out var lacs))
                 ((LacsPage)lacs).Dispose();
@@ -658,6 +662,8 @@ public partial class MainWindow : FluentWindow
     /// <summary>長崎大学のログインの窓を開く（もう開いていれば前に出すだけ）。ログインが済むと自動で取り込む。</summary>
     public void OpenNagasakiLogin()
     {
+        if (!NagasakiUniversity.Enabled)
+            return;
         if (_nagasaki is null)
         {
             _nagasaki = new NagasakiWindow { Owner = this };
@@ -912,11 +918,15 @@ public partial class MainWindow : FluentWindow
                 TimerChanged();
                 break;
             case "startFocus":
-                // 止まっていれば今のモードのまま始める。もう動いていれば、タイマーの画面を出すだけ
+                // 止まっていれば始める（記録に残らない「タイマー」になっていたら、ストップウォッチに切り替える）。
+                // もう動いていれば、タイマーの画面を出すだけ
                 if (!timer.Running)
                 {
+                    var switched = timer.IsCountdown;
+                    if (switched)
+                        timer.SetMode(TimerMode.Stopwatch);
                     timer.Start();
-                    TimerChanged();
+                    TimerChanged(recorded: switched);
                     Notify("集中タイマーを始めました。");
                 }
                 else

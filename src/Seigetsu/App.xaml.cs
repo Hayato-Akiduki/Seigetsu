@@ -29,6 +29,14 @@ public partial class App : Application
     public static NagasakiSync Nagasaki { get; private set; } = null!;
 
     private SingleInstance? _instance;
+    private string? _restoreOnExit;
+
+    internal void RestoreAndQuit(string backupPath)
+    {
+        _restoreOnExit = backupPath;
+        ((Seigetsu.MainWindow)MainWindow).QuitApp();
+        Shutdown(); // 別に開いた時計などの窓も閉じ、終了時の復元を実行する。
+    }
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -152,6 +160,23 @@ public partial class App : Application
         // SystemEvents は静的なイベントなので、終わるときに外しておく
         Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
         Nagasaki?.Stop();
+        // 窓やタイマーが最後の変更を書き終えてから、単一起動のロックを手放す前に復元する。
+        if (_restoreOnExit is { } backup)
+        {
+            var safety = Path.Combine(DailyBackup.Folder, $"before-restore-{DateTime.Now:yyyy-MM-dd-HHmmss-fffffff}.db");
+            try
+            {
+                Database.RestoreBackup(backup, safety);
+                MessageBox.Show($"復元しました。次に霽月を開くと反映されます。\n\n復元直前のデータ：\n{safety}",
+                    "バックアップから復元", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException
+                or InvalidDataException or Microsoft.Data.Sqlite.SqliteException)
+            {
+                MessageBox.Show($"復元できませんでした。\n\n{error.Message}", "バックアップから復元",
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
         _instance?.Dispose();
         base.OnExit(e);
     }

@@ -15,7 +15,7 @@ public enum TimerFinish { Work, Break, Countdown }
 /// 計った時間は v6 と同じ mode 名で work_sessions に保存する（分析画面で v6 の記録と一緒に数えられる）。
 /// タイマー（Countdown）は料理やカップ麺などにも使えるよう、作業の記録には入れない。
 /// </summary>
-public sealed class FocusTimer(SeigetsuDatabase db, TimeProvider? timeProvider = null)
+public sealed class FocusTimer
 {
     // work_sessions.mode に入れる名前（v6 と同じ）
     public const string StopwatchModeName = "通常";
@@ -24,12 +24,33 @@ public sealed class FocusTimer(SeigetsuDatabase db, TimeProvider? timeProvider =
     // Tick の間がこれより空いたら、PC がスリープしていたとみなす（ふだんは 0.5 秒ごとに呼ばれる）
     private static readonly TimeSpan SleepGap = TimeSpan.FromSeconds(60);
 
-    private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
+    private readonly SeigetsuDatabase db;
+    private readonly TimeProvider _clock;
     private readonly SortedDictionary<DateTime, (DateTime Start, TimeSpan Duration)> _workDays = [];
     private long _lastTick;
     private TimeSpan _accumulated;
+    private TimeSpan _lastSaved;
 
     private int? _startedPhaseSeconds;
+
+    public FocusTimer(SeigetsuDatabase db, TimeProvider? timeProvider = null)
+    {
+        this.db = db;
+        _clock = timeProvider ?? TimeProvider.System;
+        // 異常終了後は一時停止状態で戻す。アプリが動いていなかった時間は加算しない。
+        foreach (var day in db.GetPendingWork())
+        {
+            if (day.Duration <= TimeSpan.Zero)
+                continue;
+            var existing = _workDays.GetValueOrDefault(day.Start.Date, (Start: day.Start, Duration: TimeSpan.Zero));
+            _workDays[day.Start.Date] = (existing.Start, existing.Duration + day.Duration);
+            _accumulated += day.Duration;
+            _startedPhaseSeconds = day.PomodoroSeconds;
+        }
+        if (_startedPhaseSeconds.HasValue)
+            Mode = TimerMode.Pomodoro;
+        _lastSaved = _accumulated;
+    }
 
     public TimerMode Mode { get; private set; } = TimerMode.Stopwatch;
 
@@ -97,6 +118,7 @@ public sealed class FocusTimer(SeigetsuDatabase db, TimeProvider? timeProvider =
         if (!Running)
             return;
         CaptureElapsed();
+        SaveCheckpoint();
         Running = false;
     }
 
@@ -153,7 +175,11 @@ public sealed class FocusTimer(SeigetsuDatabase db, TimeProvider? timeProvider =
     {
         CaptureElapsed();
         if (!CountsDown || !Running || _accumulated.TotalSeconds < PhaseLength)
+        {
+            if (Running && _accumulated - _lastSaved >= TimeSpan.FromSeconds(30))
+                SaveCheckpoint();
             return null;
+        }
         if (IsPomodoro && Phase == TimerPhase.Work)
             SaveWork();
         Running = false;
@@ -208,11 +234,22 @@ public sealed class FocusTimer(SeigetsuDatabase db, TimeProvider? timeProvider =
         SaveWork();
     }
 
+    private void SaveCheckpoint()
+    {
+        if (_workDays.Count > 0 && _accumulated != _lastSaved)
+        {
+            db.SavePendingWork(_workDays.Values, _startedPhaseSeconds);
+            _lastSaved = _accumulated;
+        }
+    }
+
     private void SaveWork()
     {
-        if (_accumulated >= TimeSpan.FromSeconds(5) && _workDays.Count > 0)
-            db.AddWorkDays(_workDays.Values, IsPomodoro ? PomodoroWorkModeName : StopwatchModeName);
+        if (_workDays.Count > 0)
+            db.FinishWork(_accumulated >= TimeSpan.FromSeconds(5) ? _workDays.Values : [],
+                IsPomodoro ? PomodoroWorkModeName : StopwatchModeName);
         _workDays.Clear();
+        _lastSaved = TimeSpan.Zero;
     }
 
     // ---- 表示用 -------------------------------------------------------

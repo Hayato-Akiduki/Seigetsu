@@ -15,7 +15,7 @@ namespace Seigetsu.Pages;
 public sealed record TrackRow(
     Track Track, string Number, string Label, FontWeight Weight, Brush NameBrush, Brush NumberBrush, Brush RowBrush);
 
-public partial class MusicPage : UserControl, IRefreshable
+public partial class MusicPage : UserControl, IRefreshable, ISavable
 {
     // 音量のつまみを動かしている間は保存せず、止まってから保存する
     private readonly DispatcherTimer _volumeSave = new() { Interval = TimeSpan.FromMilliseconds(400) };
@@ -24,11 +24,7 @@ public partial class MusicPage : UserControl, IRefreshable
     public MusicPage()
     {
         InitializeComponent();
-        _volumeSave.Tick += (_, _) =>
-        {
-            _volumeSave.Stop();
-            App.Database.SetSetting(SettingKeys.Volume, Player.Volume.ToString("0.00", CultureInfo.InvariantCulture));
-        };
+        _volumeSave.Tick += (_, _) => Flush();
     }
 
     private static MusicPlayer Player => App.Player;
@@ -45,7 +41,19 @@ public partial class MusicPage : UserControl, IRefreshable
         Refresh();
     }
 
-    private void OnUnloaded(object sender, RoutedEventArgs e) => Player.StateChanged -= Refresh;
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        Flush();
+        Player.StateChanged -= Refresh;
+    }
+
+    public void Flush()
+    {
+        if (!_volumeSave.IsEnabled)
+            return;
+        _volumeSave.Stop();
+        App.Database.SetSetting(SettingKeys.Volume, Player.Volume.ToString("0.00", CultureInfo.InvariantCulture));
+    }
 
     public void Refresh()
     {

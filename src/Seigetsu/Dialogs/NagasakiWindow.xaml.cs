@@ -36,6 +36,7 @@ public partial class NagasakiWindow : FluentWindow
         {
             _closed = true;
             _check.Stop();
+            Browser.Dispose();
         };
     }
 
@@ -59,12 +60,15 @@ public partial class NagasakiWindow : FluentWindow
         if (_closed)
             return;
         var core = Browser.CoreWebView2;
+        core.LaunchingExternalUriScheme += (_, args) => args.Cancel = true;
+        core.NavigationStarting += (_, args) => args.Cancel = !Uri.TryCreate(args.Uri, UriKind.Absolute, out var uri)
+            || uri.Scheme != Uri.UriSchemeHttps;
         core.NavigationCompleted += OnNavigationCompleted;
         // 新しい窓で開くリンクも、この窓の中で開く
         core.NewWindowRequested += (_, args) =>
         {
             args.Handled = true;
-            if (!_closed)
+            if (!_closed && NagasakiUniversity.IsWebUrl(args.Uri))
                 core.Navigate(args.Uri);
         };
         NagasakiLog.Write("ログインの窓：LACS の最初のページを開きます");

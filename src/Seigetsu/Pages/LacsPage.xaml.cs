@@ -98,6 +98,8 @@ public partial class LacsPage : UserControl, IDisposable, IRefreshable
 
     private CoreWebView2? _core;
     private bool _started;
+    private bool _disposed;
+    private readonly HashSet<string> _downloadedPdfs = new(StringComparer.OrdinalIgnoreCase);
     private IReadOnlyList<CourseRow> _allCourses = [];
     private CourseRow? _shownCourse;
     // 本文を開いている連絡事項
@@ -115,7 +117,7 @@ public partial class LacsPage : UserControl, IDisposable, IRefreshable
         ShowInfo(App.Database.GetSetting(SettingKeys.LacsInfoPanel, "1") == "1");
     }
 
-    private MainWindow Main => (MainWindow)Window.GetWindow(this);
+    private MainWindow Main => (MainWindow)(Window.GetWindow(this) ?? Application.Current.MainWindow);
 
     private IEnumerable<LacsCourse> Courses => _allCourses.Select(c => c.Course);
 
@@ -125,6 +127,8 @@ public partial class LacsPage : UserControl, IDisposable, IRefreshable
     /// <summary>決まったアドレスを開く。</summary>
     public void OpenUrl(string url)
     {
+        if (!NagasakiUniversity.IsWebUrl(url))
+            return;
         if (_core is not null && _allCourses.Count > 0)
             _core.Navigate(url);
         else
@@ -158,14 +162,17 @@ public partial class LacsPage : UserControl, IDisposable, IRefreshable
         }
         if (url is null)
             StatusText.Text = "課題の画面が見つからなかったので、授業のページを開きました。";
-        _core.Navigate(url ?? new LacsCourse(courseId, "", "").Url);
+        _core?.Navigate(url ?? new LacsCourse(courseId, "", "").Url);
     }
 
     /// <summary>このページのブラウザのログイン（Cookie）で LACS を読む部品。</summary>
     private async Task<LacsClient> BrowserClientAsync()
     {
-        var cookies = await _core!.CookieManager.GetCookiesAsync($"https://{NagasakiUniversity.LacsHost}");
-        return new LacsClient(string.Join("; ", cookies.Select(c => $"{c.Name}={c.Value}")), _core.Settings.UserAgent);
+        var core = _core ?? throw new TaskCanceledException();
+        var cookies = await core.CookieManager.GetCookiesAsync($"https://{NagasakiUniversity.LacsHost}");
+        if (_disposed)
+            throw new TaskCanceledException();
+        return new LacsClient(string.Join("; ", cookies.Select(c => $"{c.Name}={c.Value}")), core.Settings.UserAgent);
     }
 
     /// <summary>名前が似ている授業を選んで開く。見つからなければ一覧のまま。</summary>
@@ -237,6 +244,8 @@ public partial class LacsPage : UserControl, IDisposable, IRefreshable
             ListMessage.Text = "ブラウザの部品（Microsoft Edge WebView2 ランタイム）が見つからないため開けませんでした。";
             return;
         }
+        if (_disposed)
+            return;
         _core = Browser.CoreWebView2;
         _core.HistoryChanged += (_, _) => UpdateButtons();
         _core.DocumentTitleChanged += (_, _) => UpdateTitle();
@@ -246,7 +255,14 @@ public partial class LacsPage : UserControl, IDisposable, IRefreshable
             UpdateFileButtons();
         };
         // 読み込んでいる間は、上に細い帯を動かす
-        _core.NavigationStarting += (_, _) => LoadingBar.Visibility = Visibility.Visible;
+        _core.LaunchingExternalUriScheme += (_, args) => args.Cancel = true;
+        _core.NavigationStarting += (_, args) =>
+        {
+            args.Cancel = !NagasakiUniversity.IsWebUrl(args.Uri) && args.Uri != "about:blank"
+                && SavedPdf(args.Uri) is null;
+            if (!args.Cancel)
+                LoadingBar.Visibility = Visibility.Visible;
+        };
         _core.NavigationCompleted += (_, _) => LoadingBar.Visibility = Visibility.Hidden;
         // ページの中の「全画面」（LACS の PDF プレビューのボタンなど）を押したら、霽月も全画面にする
         _core.ContainsFullScreenElementChanged += (_, _) =>
@@ -258,7 +274,8 @@ public partial class LacsPage : UserControl, IDisposable, IRefreshable
         _core.NewWindowRequested += (_, args) =>
         {
             args.Handled = true;
-            _core.Navigate(args.Uri);
+            if (NagasakiUniversity.IsWebUrl(args.Uri))
+                _core.Navigate(args.Uri);
         };
         _core.DownloadStarting += OnDownloadStarting;
 
@@ -268,7 +285,12 @@ public partial class LacsPage : UserControl, IDisposable, IRefreshable
     }
 
     /// <summary>長崎大学モードをオフにしたとき、ページを止める（動画や音が鳴り続けないように）。</summary>
-    public void Dispose() => Browser.Dispose();
+    public void Dispose()
+    {
+        _disposed = true;
+        _core = null;
+        Browser.Dispose();
+    }
 
     // ---- 授業の一覧 -----------------------------------------------------
     private async Task LoadCoursesAsync()
@@ -282,6 +304,8 @@ public partial class LacsPage : UserControl, IDisposable, IRefreshable
         {
             using var client = await BrowserClientAsync();
             var courses = await client.ReadCoursesAsync();
+            if (_disposed || _core is null)
+                return;
             // 時間割（NU-Web）にある授業は、学期の情報が分からなくても「今の学期」に入れる
             var inTimetable = App.Database.GetTimetable()
                 .Select(s => NagasakiUniversity.FindCourse(courses, s.Title)?.Id)
@@ -310,6 +334,8 @@ public partial class LacsPage : UserControl, IDisposable, IRefreshable
         }
         catch (LacsLoginException)
         {
+            if (_disposed || _core is null)
+                return;
             // ログインが切れている。まん中で LACS のログインをしてもらい、済んだら一覧を読み直す
             ListMessage.Text = "LACS のログインが切れています。まん中で長大ID でログインすると、授業の一覧が出ます。";
             StatusText.Text = "";
@@ -374,13 +400,17 @@ public partial class LacsPage : UserControl, IDisposable, IRefreshable
             return;
         if (await NagasakiSync.LacsSignedInAsync(_core))
         {
+            if (_disposed || _core is null)
+                return;
             _core.NavigationCompleted -= OnSignInNavigationCompleted;
             // このページでログインし直したら、自動更新の方にも新しいログインを渡す
             await App.Nagasaki.AdoptBrowserLoginAsync(_core);
             await LoadCoursesAsync();
         }
-        else if (!_signInLinkFollowed && await NagasakiSync.LacsSignInLinkAsync(_core) is { } link)
+        else if (!_signInLinkFollowed && _core is { } current && await NagasakiSync.LacsSignInLinkAsync(current) is { } link)
         {
+            if (_disposed || _core is null)
+                return;
             // LACS の最初のページ。「長大ID でログイン」のリンクを、押す代わりにたどる
             _signInLinkFollowed = true;
             _core.Navigate(link);
@@ -413,7 +443,6 @@ public partial class LacsPage : UserControl, IDisposable, IRefreshable
         InfoBody.Visibility = Visibility.Visible;
 
         Refresh();
-        RefreshAnnouncements();
     }
 
     public void Refresh()
@@ -433,6 +462,7 @@ public partial class LacsPage : UserControl, IDisposable, IRefreshable
             t.Completed ? SymbolRegular.CheckmarkCircle24 : SymbolRegular.Circle24,
             t.Completed ? ThemeService.Brush("SuccessBrush") : TaskFormat.DueBrush(t.DueDate, false))).ToList();
         NoAssignmentText.Visibility = tasks.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        RefreshAnnouncements();
     }
 
     private void RefreshAnnouncements()
@@ -570,6 +600,8 @@ public partial class LacsPage : UserControl, IDisposable, IRefreshable
         int saved = 0, skipped = 0, failed = 0;
         for (var i = 0; i < files.Count; i++)
         {
+            if (_disposed)
+                return;
             var file = files[i];
             MaterialsText.Text = $"保存しています…（{i + 1} / {files.Count}）{file.Name}";
             var folder = Path.Combine([root, .. file.Folder.Split('/', StringSplitOptions.RemoveEmptyEntries)
@@ -692,9 +724,11 @@ public partial class LacsPage : UserControl, IDisposable, IRefreshable
             ? (m.Groups[1].Value, m.Groups[2].Value) : null;
 
     /// <summary>今開いているのが、霽月が受け取って置いた PDF なら、そのファイル。</summary>
-    private string? CurrentSavedPdf() =>
-        _core?.Source is { } source && Uri.TryCreate(source, UriKind.Absolute, out var uri) && uri.IsFile
-        && uri.LocalPath.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase) && File.Exists(uri.LocalPath)
+    private string? CurrentSavedPdf() => SavedPdf(_core?.Source);
+
+    private string? SavedPdf(string? source) =>
+        Uri.TryCreate(source, UriKind.Absolute, out var uri) && uri.IsFile && !uri.IsUnc
+        && _downloadedPdfs.Contains(uri.LocalPath) && File.Exists(uri.LocalPath)
             ? uri.LocalPath : null;
 
     private void UpdateFileButtons()
@@ -716,7 +750,7 @@ public partial class LacsPage : UserControl, IDisposable, IRefreshable
             if (await client.FileUrlAsync(file.Course, file.Content) is { } url)
             {
                 // ファイルによって、そのまま表示されるものと、ダウンロードになるもの（OnDownloadStarting で開く）がある
-                _core.Navigate(url);
+                _core?.Navigate(url);
                 return;
             }
             StatusText.Text = "この資料にはファイルが見つかりませんでした。";
@@ -775,14 +809,20 @@ public partial class LacsPage : UserControl, IDisposable, IRefreshable
             return;
 
         Directory.CreateDirectory(AppPaths.LacsFilesDir);
-        var path = LacsClient.FreePath(Path.Combine(AppPaths.LacsFilesDir, LacsClient.SafeName(name == "" ? "file.pdf" : name)));
+        var pdfName = LacsClient.SafeName(name == "" ? "file.pdf" : name);
+        if (!pdfName.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase))
+            pdfName += ".pdf";
+        var path = LacsClient.FreePath(Path.Combine(AppPaths.LacsFilesDir, pdfName));
         e.ResultFilePath = path;
         e.Handled = true; // Edge のダウンロードの吹き出しは出さない
         StatusText.Text = $"{Path.GetFileName(path)} を開いています…";
         download.StateChanged += (_, _) =>
         {
             if (download.State == CoreWebView2DownloadState.Completed)
+            {
+                _downloadedPdfs.Add(path);
                 _core?.Navigate(new Uri(path).AbsoluteUri);
+            }
             else if (download.State == CoreWebView2DownloadState.Interrupted)
                 StatusText.Text = "ファイルを開けませんでした（" + download.InterruptReason + "）。";
         };
@@ -883,7 +923,9 @@ public partial class LacsPage : UserControl, IDisposable, IRefreshable
         if (_core?.Source is not { } source || !Uri.TryCreate(source, UriKind.Absolute, out var uri))
             return;
         // 保存した PDF はそのファイルを、ほかは今のページを開く
-        Process.Start(new ProcessStartInfo { FileName = uri.IsFile ? uri.LocalPath : uri.AbsoluteUri, UseShellExecute = true });
+        var target = NagasakiUniversity.IsWebUrl(source) ? uri.AbsoluteUri : CurrentSavedPdf();
+        if (target is not null)
+            Process.Start(new ProcessStartInfo { FileName = target, UseShellExecute = true });
     }
 
     private void OnPreviewKeyDown(object sender, KeyEventArgs e)

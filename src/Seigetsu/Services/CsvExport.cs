@@ -15,7 +15,7 @@ public static class CsvExport
     {
         var csv = new StringBuilder();
         void Row(params object[] cells) =>
-            csv.Append(string.Join(",", cells.Select(c => Quote(Convert.ToString(c, CultureInfo.InvariantCulture) ?? ""))))
+            csv.Append(string.Join(",", cells.Select(c => FormatCell(c))))
                .Append("\r\n");
 
         Row("種類", "タイトル/日時", "完了/秒数", "優先度/モード", "締切", "カテゴリ");
@@ -24,6 +24,16 @@ public static class CsvExport
         foreach (var (startedAt, seconds, mode) in db.SessionRows())
             Row("作業記録", startedAt, seconds, mode, "", "");
         return csv.ToString();
+    }
+
+    private static string FormatCell(object cell)
+    {
+        var value = Convert.ToString(cell, CultureInfo.InvariantCulture) ?? "";
+        var trimmed = value.AsSpan().TrimStart();
+        if (cell is string && (value.StartsWith('\t') || value.StartsWith('\r') || value.StartsWith('\n')
+            || (!trimmed.IsEmpty && "=+-@＝＋－＠".Contains(trimmed[0]))))
+            value = "'" + value;
+        return Quote(value);
     }
 
     // カンマ・ダブルクォート・改行を含むときだけ "..." で囲む（Python の csv モジュールと同じ）

@@ -131,8 +131,11 @@ public partial class UniversityPage : UserControl, IRefreshable
             Main.ShowLacs(view.Slot.Title);
     }
 
-    private static void OpenInBrowser(string url) =>
-        Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+    private static void OpenInBrowser(string url)
+    {
+        if (NagasakiUniversity.IsWebUrl(url))
+            Process.Start(new ProcessStartInfo { FileName = new Uri(url).AbsoluteUri, UseShellExecute = true });
+    }
 
     // ---- 表示 ---------------------------------------------------------
     public void Refresh()

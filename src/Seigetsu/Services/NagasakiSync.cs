@@ -54,6 +54,7 @@ public sealed class NagasakiSync
 
     private readonly DispatcherTimer _timer = new() { Interval = FirstDelay };
     private bool _started;
+    private bool _stopped;
 
     // スリープから戻ったことに気づくための時計。モダンスタンバイの PC では、Windows の電源の知らせ
     // （PowerModeChanged）が来ないことがあるので、30 秒ごとに時刻を見て、前から 2 分以上たっていたら戻ったとみなす
@@ -111,11 +112,37 @@ public sealed class NagasakiSync
     public static string LastStatus => App.Database.GetSetting(SettingKeys.NagasakiStatus, "まだ更新していません");
 
     /// <summary>ログインの Cookie（残しておいたものから始める）。</summary>
+    public const string ClearingLogin = "clearing";
+    private Task? _clearLogin;
+
+    public Task ForgetLoginAsync()
+    {
+        if (_clearLogin is not { IsCompleted: false })
+            _clearLogin = ClearLoginAsync();
+        return _clearLogin;
+    }
+
+    private async Task ClearLoginAsync()
+    {
+        _jar = null;
+        NagasakiSession.Forget();
+        // 実行中の同期が共有ブラウザを最後に操作してから、SSO の Cookie とサイトデータを消す。
+        if (_running is { } running)
+            await running;
+        if (_environment is not null || Directory.Exists(AppPaths.WebViewDir))
+        {
+            var page = await PageAsync();
+            await page.Core.Profile.ClearBrowsingDataAsync();
+        }
+        App.Database.SetSetting(SettingKeys.NagasakiMode, "0");
+    }
+
     private CookieContainer Jar => _jar ??= NagasakiSession.Load();
 
     /// <summary>自動更新を始める（起動の 30 秒後に 1 回目）。スリープからの復帰も見張る。</summary>
-    public void Start()
+    public async void Start()
     {
+        _stopped = false;
         _started = true;
         _timer.Tick += async (_, _) =>
         {
@@ -134,6 +161,11 @@ public sealed class NagasakiSync
         _lastBeat = DateTime.Now;
         _heartbeat.Tick += (_, _) => CheckWake();
         _heartbeat.Start();
+        if (App.Database.GetSetting(SettingKeys.NagasakiMode, "0") == ClearingLogin)
+        {
+            try { await ForgetLoginAsync(); }
+            catch (Exception error) { NagasakiLog.Write($"ログインの消去を再試行できませんでした（{error.GetType().Name}）"); }
+        }
     }
 
     /// <summary>
@@ -154,6 +186,7 @@ public sealed class NagasakiSync
     /// <summary>アプリを終わるときに呼ぶ（SystemEvents は静的なイベントなので外しておく）。</summary>
     public void Stop()
     {
+        _stopped = true;
         _started = false;
         _timer.Stop();
         _heartbeat.Stop();
@@ -209,16 +242,25 @@ public sealed class NagasakiSync
     /// </summary>
     public async Task ShareLoginWithAsync(CoreWebView2 core)
     {
-        if (await LacsSignedInAsync(core))
-            await NagasakiSession.MergeFromBrowserAsync(core, Jar);
-        NagasakiSession.CopyToBrowser(core, Jar);
+        if (!NagasakiUniversity.Enabled)
+            return;
+        var jar = Jar;
+        if (await LacsSignedInAsync(core) && ReferenceEquals(jar, _jar))
+            await NagasakiSession.MergeFromBrowserAsync(core, jar);
+        if (ReferenceEquals(jar, _jar))
+            NagasakiSession.CopyToBrowser(core, jar);
     }
 
     /// <summary>ログインの窓でログインできたあと、そのブラウザの Cookie を受け取って残す。</summary>
     public async Task AdoptBrowserLoginAsync(CoreWebView2 core)
     {
-        await NagasakiSession.MergeFromBrowserAsync(core, Jar);
-        NagasakiSession.Save(Jar);
+        if (!NagasakiUniversity.Enabled)
+            return;
+        var jar = Jar;
+        await NagasakiSession.MergeFromBrowserAsync(core, jar);
+        if (!ReferenceEquals(jar, _jar))
+            return;
+        NagasakiSession.Save(jar);
         NagasakiLog.Write("ログインの窓のログインを受け取りました");
     }
 
@@ -274,6 +316,11 @@ public sealed class NagasakiSync
             report = new NagasakiReport(false, false, 0, 0, 0, error.Message);
         }
 
+        if (_stopped)
+        {
+            _running = null;
+            return report;
+        }
         var status = Describe(report);
         NagasakiLog.Write($"結果：{status}");
         try
@@ -323,6 +370,8 @@ public sealed class NagasakiSync
 
     private async Task<NagasakiReport> ReadAllAsync()
     {
+        if (!NagasakiUniversity.Enabled)
+            return new NagasakiReport(false, false, 0, 0, 0, "長崎大学モードはオフです");
         var jar = Jar;
         string? error = null;
 
@@ -404,15 +453,16 @@ public sealed class NagasakiSync
             {
                 // 本文は、まだ残していない掲示だけ開く（毎回すべてを開かない）
                 var known = App.Database.AnnouncementIds(AnnouncementSource.NuWeb);
+                var initialized = App.Database.GetIntSetting(SettingKeys.NuWebNoticesInitialized, 0) == 1;
                 var notices = await nuWeb.ReadNoticesAsync(DateTime.Now.AddDays(-AnnouncementDays), id => !known.Contains(id),
                     MaxNoticeBodies);
                 var url = $"https://{NagasakiUniversity.NuWebHost}{NuWebClient.NoticeBoardPath}";
                 // 本文を開かなかった掲示（残してあるもの）も、題名やジャンルは新しい値に合わせる
                 newNoticeCount = App.Database.SaveAnnouncements(AnnouncementSource.NuWeb, notices
                     .Select(n => new AnnouncementInput(AnnouncementSource.NuWeb, n.Id, n.Sender, n.Genre, n.Title, n.Body,
-                        n.Posted, url)));
-                // 初めて読み込んだとき（前に 1 件も無かったとき）は、前からある掲示なので知らせない
-                if (known.Count > 0)
+                        n.Posted, url)), initialized);
+                // 初回同期が済んでいるか、旧版の保存済み掲示があれば新着として知らせる
+                if (initialized || known.Count > 0)
                 {
                     foreach (var n in notices.Where(n => n.Body is not null && !known.Contains(n.Id)))
                     {
@@ -422,6 +472,8 @@ public sealed class NagasakiSync
                             newNotices.Add($"NU-Web の掲示「{n.Title}」");
                     }
                 }
+                if (!initialized && notices.All(n => n.Body is not null || known.Contains(n.Id)))
+                    App.Database.SetSetting(SettingKeys.NuWebNoticesInitialized, "1");
             }
             catch (NuWebLoginException)
             {
@@ -494,7 +546,9 @@ public sealed class NagasakiSync
             {
                 var result = await lacs.ReadAnnouncementsAsync(DateTimeOffset.Now.AddDays(-AnnouncementDays));
                 var knownLacs = App.Database.AnnouncementIds(AnnouncementSource.Lacs);
-                if (knownLacs.Count > 0)
+                // 旧版の保存済みの連絡も、初回同期を済ませた証拠として扱う。
+                var initialized = App.Database.GetIntSetting(SettingKeys.LacsAnnouncementsInitialized, 0) == 1;
+                if (initialized || knownLacs.Count > 0)
                 {
                     foreach (var a in result.Announcements.Where(a => !knownLacs.Contains(a.Id)))
                     {
@@ -506,7 +560,9 @@ public sealed class NagasakiSync
                 }
                 newAnnouncements = App.Database.SaveAnnouncements(AnnouncementSource.Lacs, result.Announcements.Select(a =>
                     new AnnouncementInput(AnnouncementSource.Lacs, a.Id, a.CourseId, a.CourseName, a.Title, a.Body, a.Created,
-                        $"https://{NagasakiUniversity.LacsHost}/ultra/courses/{a.CourseId}/announcements")));
+                        $"https://{NagasakiUniversity.LacsHost}/ultra/courses/{a.CourseId}/announcements")), initialized);
+                if (!initialized && result.Courses > 0 && result.Failed == 0)
+                    App.Database.SetSetting(SettingKeys.LacsAnnouncementsInitialized, "1");
                 NagasakiLog.Write($"LACS: 連絡事項 {result.Announcements.Count} 件（新しく {newAnnouncements} 件）、"
                                   + $"読めなかった授業 {result.Failed} 件");
             }
@@ -518,7 +574,8 @@ public sealed class NagasakiSync
         }
 
         // 新しくもらった Cookie も含めて残す。見えないブラウザは次の更新まで大学のページを開いたままにしない
-        NagasakiSession.Save(jar);
+        if (NagasakiUniversity.Enabled && ReferenceEquals(jar, _jar))
+            NagasakiSession.Save(jar);
         _page?.Clear();
         if (changeAlerts.Count > 0)
             NagasakiLog.Write($"授業の変更：新しく {changeAlerts.Count} 件");
@@ -581,7 +638,7 @@ public sealed class NagasakiSync
     {
         var json = await core.ExecuteScriptAsync(LacsSignInLinkScript);
         var link = JsonSerializer.Deserialize<string>(json);
-        return string.IsNullOrEmpty(link) ? null : link;
+        return NagasakiUniversity.IsLacsLoginLink(link) ? link : null;
     }
 
     /// <summary>このブラウザの Cookie で、LACS の自分の情報が読めるか。</summary>
@@ -623,7 +680,14 @@ public sealed class NagasakiSync
             _host = host;
             _controller = controller;
             Core = controller.CoreWebView2;
-            Core.NavigationStarting += (_, _) => { _inFlight++; _lastEvent = DateTime.Now; };
+            Core.LaunchingExternalUriScheme += (_, args) => args.Cancel = true;
+            Core.NavigationStarting += (_, args) =>
+            {
+                args.Cancel = args.Uri != "about:blank" && (!Uri.TryCreate(args.Uri, UriKind.Absolute, out var uri)
+                    || uri.Scheme != Uri.UriSchemeHttps);
+                _inFlight++;
+                _lastEvent = DateTime.Now;
+            };
             Core.NavigationCompleted += (_, _) => { _inFlight = Math.Max(0, _inFlight - 1); _lastEvent = DateTime.Now; };
             // 新しい窓は開かせない
             Core.NewWindowRequested += (_, e) => e.Handled = true;

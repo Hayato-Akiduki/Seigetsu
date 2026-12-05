@@ -234,16 +234,42 @@ public partial class SettingsPage : UserControl, IRefreshable
             Main.Notify("「鳴らさない」が選ばれています。");
     }
 
-    private void OnNagasakiModeChanged(object sender, SelectionChangedEventArgs e)
+    private async void OnNagasakiModeChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_loading || !IsLoaded || NagasakiModeList.SelectedItem is not ListBoxItem item)
             return;
-        App.Database.SetSetting(SettingKeys.NagasakiMode, (string)item.Tag);
-        Main.UpdateNavItems(); // 左メニューの「大学」を出す・しまう
-        Refresh();
-        // オンにしたらすぐ更新する（初めてでログインがまだなら、ログインの窓が開く）
-        if ((string)item.Tag == "1")
-            Main.UpdateNagasakiNow();
+        var main = Main;
+        var enable = (string)item.Tag == "1";
+        NagasakiModeList.IsEnabled = false;
+        try
+        {
+            if (!enable)
+            {
+                App.Database.SetSetting(SettingKeys.NagasakiMode, NagasakiSync.ClearingLogin);
+                main.UpdateNavItems();
+            }
+            if (App.Database.GetSetting(SettingKeys.NagasakiMode, "0") == NagasakiSync.ClearingLogin)
+                await App.Nagasaki.ForgetLoginAsync();
+            if (enable)
+                App.Database.SetSetting(SettingKeys.NagasakiMode, "1");
+        }
+        catch (Exception error)
+        {
+            main.Notify($"大学のログイン情報を消去できませんでした。次の起動時に再試行します。\n{error.Message}",
+                Wpf.Ui.Controls.ControlAppearance.Danger, 8);
+            if (IsLoaded)
+                Refresh();
+            return;
+        }
+        finally
+        {
+            NagasakiModeList.IsEnabled = true;
+        }
+        main.UpdateNavItems(); // 左メニューの「大学」を出す・しまう
+        if (IsLoaded)
+            Refresh();
+        if (enable)
+            main.UpdateNagasakiNow();
     }
 
     private void OnNagasakiSyncClick(object sender, RoutedEventArgs e) => Main.UpdateNagasakiNow();
@@ -368,6 +394,56 @@ public partial class SettingsPage : UserControl, IRefreshable
     private void OnOpenFolderClick(object sender, RoutedEventArgs e) => OpenFolder(AppPaths.DataDir);
 
     private void OnOpenBackupFolderClick(object sender, RoutedEventArgs e) => OpenFolder(DailyBackup.Folder);
+
+    private async void OnRestoreBackupClick(object sender, RoutedEventArgs e)
+    {
+        if (!Directory.Exists(DailyBackup.Folder)
+            || (!Directory.EnumerateFiles(DailyBackup.Folder, "seigetsu-*.db").Any()
+                && !Directory.EnumerateFiles(DailyBackup.Folder, "before-restore-*.db").Any()))
+        {
+            Main.Notify("復元できるバックアップはまだありません。", Wpf.Ui.Controls.ControlAppearance.Info);
+            return;
+        }
+        if (App.Nagasaki.IsRunning)
+        {
+            Main.Notify("大学の情報を更新しています。終わってからもう一度試してください。", Wpf.Ui.Controls.ControlAppearance.Info, 5);
+            return;
+        }
+        var dialog = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "復元する日付のバックアップを選ぶ",
+            InitialDirectory = DailyBackup.Folder,
+            Filter = "霽月のバックアップ|seigetsu-*.db;before-restore-*.db",
+        };
+        if (dialog.ShowDialog(Main) != true)
+            return;
+        var selectedDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetDirectoryName(dialog.FileName) ?? ""));
+        var backupDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(DailyBackup.Folder));
+        if (!string.Equals(selectedDir, backupDir, StringComparison.OrdinalIgnoreCase))
+        {
+            Main.Notify("バックアップのフォルダにあるファイルを選んでください。", Wpf.Ui.Controls.ControlAppearance.Caution, 5);
+            return;
+        }
+        var confirm = new Wpf.Ui.Controls.MessageBox
+        {
+            Owner = Main,
+            Title = "バックアップから復元",
+            Content = $"「{Path.GetFileName(dialog.FileName)}」の時点にデータを戻して霽月を終了します。\n\n" +
+                      "タスク、メモ、作業記録、設定など、その後の変更も巻き戻ります。現在のデータは同じフォルダに「before-restore」で始まる名前で保存されます。\n\n復元して終了しますか？",
+            PrimaryButtonText = "復元して終了",
+            PrimaryButtonAppearance = Wpf.Ui.Controls.ControlAppearance.Danger,
+            CloseButtonText = "やめる",
+            FontFamily = (System.Windows.Media.FontFamily)Application.Current.Resources["AppFont"],
+        };
+        if (await confirm.ShowDialogAsync() != Wpf.Ui.Controls.MessageBoxResult.Primary)
+            return;
+        if (App.Nagasaki.IsRunning)
+        {
+            Main.Notify("大学の情報を更新しています。終わってからもう一度試してください。", Wpf.Ui.Controls.ControlAppearance.Info, 5);
+            return;
+        }
+        ((App)Application.Current).RestoreAndQuit(dialog.FileName);
+    }
 
     internal void RefreshBackup()
     {

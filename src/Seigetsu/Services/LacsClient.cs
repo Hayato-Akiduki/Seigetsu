@@ -385,6 +385,8 @@ public sealed partial class LacsClient : IDisposable
         };
         for (var hop = 0; hop < 8; hop++)
         {
+            if (target.Scheme != Uri.UriSchemeHttps || !target.IsDefaultPort || target.UserInfo.Length != 0)
+                throw new LacsApiException(0, "安全な接続で資料を取得できませんでした");
             if (target.Host.StartsWith("nuidp.", StringComparison.OrdinalIgnoreCase)
                 || target.AbsolutePath.Contains("/auth-saml/") || target.AbsolutePath.Contains("/webapps/login"))
                 throw new LacsLoginException("LACS のログインが切れています");
@@ -451,6 +453,8 @@ public sealed partial class LacsClient : IDisposable
     public static string SafeName(string text)
     {
         text = Regex.Replace(text, @"[<>:""/\\|?*\x00-\x1f]", "_").Trim(' ', '.', '●');
+        if (ReservedDeviceName().IsMatch(text))
+            text = "_" + text;
         if (text.Length > 60)
         {
             var ext = Path.GetExtension(text);
@@ -462,6 +466,10 @@ public sealed partial class LacsClient : IDisposable
     [GeneratedRegex(@"<a\b[^>]*?href=""([^""]*/bbcswebdav/[^""]*)""[^>]*>",
         RegexOptions.IgnoreCase)]
     private static partial Regex EmbeddedLink();
+
+    [GeneratedRegex(@"^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]) *(?:\.|$)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ReservedDeviceName();
 
     [GeneratedRegex(@"data-bbfile=""([^""]*)""", RegexOptions.IgnoreCase)]
     private static partial Regex BbFile();
@@ -734,7 +742,10 @@ public sealed partial class LacsClient : IDisposable
 
     private async Task<JsonDocument> GetAsync(string url)
     {
-        using var response = await _http.GetAsync(url);
+        if (!Uri.TryCreate(_http.BaseAddress, url, out var endpoint) || endpoint.Scheme != Uri.UriSchemeHttps
+            || !endpoint.IsDefaultPort || endpoint.IdnHost != NagasakiUniversity.LacsHost || endpoint.UserInfo.Length != 0)
+            throw new LacsApiException(0, "LACS の外部にある API は読み込めません。");
+        using var response = await _http.GetAsync(endpoint);
         var type = response.Content.Headers.ContentType?.MediaType ?? "";
         // ログインできているときは何度も読むので、記録はうまくいかなかったときだけ
         if (url.EndsWith("/users/me", StringComparison.Ordinal) && !response.IsSuccessStatusCode)
